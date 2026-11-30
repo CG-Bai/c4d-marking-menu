@@ -240,10 +240,10 @@ int main()
     const marking::ButtonRect desktopMenu{-210,-150,420,620};
     for (const marking::ButtonRect work : {marking::ButtonRect{0,0,1920,1040},
             marking::ButtonRect{-1920,-200,1920,1080},marking::ButtonRect{1920,0,1280,720}})
-        for (double x : {work.x,work.x+work.width/2,work.x+work.width-1})
-            for (double y : {work.y,work.y+work.height/2,work.y+work.height-1})
+        for (double px : {work.x,work.x+work.width/2,work.x+work.width-1})
+            for (double py : {work.y,work.y+work.height/2,work.y+work.height-1})
             {
-                const auto placed=marking::PlaceOnScreen(x,y,desktopMenu,work);
+                const auto placed=marking::PlaceOnScreen(px,py,desktopMenu,work);
                 check(placed.x+desktopMenu.x*placed.scale>=work.x+7.99,"screen left edge keeps every button visible");
                 check(placed.y+desktopMenu.y*placed.scale>=work.y+7.99,"screen top edge keeps every button visible");
                 check(placed.x+(desktopMenu.x+desktopMenu.width)*placed.scale<=work.x+work.width-7.99,"screen right edge keeps every button visible");

@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
-parser.add_argument("--source", default="build/current-defaults-v0.8.2.json")
+parser.add_argument("--source", default="assets/default-configuration.json")
 args = parser.parse_args()
 source = ROOT / args.source
 captured = json.loads(source.read_text(encoding="utf-8"))

@@ -1,6 +1,0 @@
-Platform=Win64
-Type=DLL
-APIS=cinema.framework;cinema_hybrid.framework;core.framework
-C4D=true
-AdditionalCompileOptions.Win64=/utf-8
-ModuleId=local.baibai.c4d.markingmenu.modeltests

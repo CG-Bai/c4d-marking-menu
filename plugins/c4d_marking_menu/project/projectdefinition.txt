@@ -3,5 +3,4 @@ Type=DLL
 APIS=cinema.framework;core.framework
 C4D=true
 AdditionalCompileOptions.Win64=/utf-8
-ModuleId=local.baibai.c4d.markingmenu
-
+ModuleId=com.baibai.c4d.markingmenu

@@ -10,11 +10,18 @@ struct Window : marking::AsyncDialog
 {
     int draft=0;
     bool inHandler=false;
+    bool vetoManualClose=false;
     Window() { ++alive; }
     ~Window() override { if (inHandler) ++destroyedInHandler; --alive; }
     bool Accept() { inHandler=true; const bool result=Finish(true); inHandler=false; return result; }
     bool Cancel() { inHandler=true; const bool result=Finish(false); inHandler=false; return result; }
     void Preview() { ReadOnlyWindow(); }
+    cinema::Bool AskClose() override
+    {
+        if (IsFinishing()) return false;
+        if (vetoManualClose) return true;
+        return marking::AsyncDialog::AskClose();
+    }
 };
 }
 int main()
@@ -60,6 +67,10 @@ int main()
         check(alive==1 && confirmed!=999,"owner shutdown closes and destroys children without invoking confirmation callbacks");
         failNextOpen=true;
         check(!owner.OpenChild(std::make_unique<Window>(),560,560),"native open failure is reported without applying an editor");
+        auto guarded=std::make_unique<Window>(); Window* guardPtr=guarded.get(); guardPtr->vetoManualClose=true;
+        owner.OpenChild(std::move(guarded),560,560);
+        check(!guardPtr->Close() && guardPtr->IsOpen(),"title-bar close triggers AskClose unsaved guard");
+        check(guardPtr->Cancel() && !guardPtr->IsOpen(),"explicit OK/Cancel bypasses manual AskClose guard via IsFinishing");
     }
     check(alive==0 && destroyedInHandler==0,"all owned dialogs are reclaimed without deleting an active event handler");
     std::printf("Asynchronous dialog ownership, confirm/cancel, nesting and shutdown: %s\n",failures ? "FAILED" : "PASSED");
