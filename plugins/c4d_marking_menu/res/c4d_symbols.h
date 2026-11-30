@@ -1,0 +1,5 @@
+#ifndef MARKING_MENU_SYMBOLS_H
+#define MARKING_MENU_SYMBOLS_H
+enum { MARKING_MENU_SYMBOL_END = 1000 };
+#endif
+
