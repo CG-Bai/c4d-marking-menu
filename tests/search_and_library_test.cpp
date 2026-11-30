@@ -31,10 +31,12 @@ int main()
 
     // 1. Official Plugin ID & metadata invariants.
     check(kSettingsId == 1075310, "official Maxon PluginCafe ID 1075310 is active");
+    check(kSceneHookId == 1075321 && kDispatcherId == 1075322, "official Maxon PluginCafe SceneHook and Dispatcher IDs are active");
     check(kLegacySettingsId == 1000001 && kLegacySettingsId != kSettingsId, "legacy migration ID remains distinct");
     check(kSettingsId != kSceneHookId && kSettingsId != kDispatcherId && kSceneHookId != kDispatcherId,
         "all registered plugin hooks have distinct IDs");
-    check(std::strlen(kPluginVersion) >= 5, "central plugin version string is populated");
+    check(std::strlen(kPluginVersion) >= 5 && std::strcmp(kPluginLicense, "GPL-3.0") == 0,
+        "central plugin version and GPL-3.0 license metadata are populated");
 
     // 2. Bilingual preset library deduplication, normalization, and silent-overwrite prevention.
     {

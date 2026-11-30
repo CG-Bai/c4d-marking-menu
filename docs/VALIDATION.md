@@ -6,7 +6,8 @@
 
 v0.15.0 验证：
 
-- 正式注册主插件与偏好容器 ID 为 Maxon PluginCafe 分配的 `1075310`，保留旧开发 ID `1000001` 的一次性只读结构校验与无缝配置迁移；`SaveSettings` 新增 `SaveWorldPreferences()` 即时落盘。
+- 正式注册全部三个 Maxon PluginCafe 唯一插件 ID：主插件与偏好容器 `1075310`、`SceneHook` `1075321`、`Dispatcher` `1075322`，彻底移除所有 `100000x` 运行时注册 ID，仅保留旧开发 ID `1000001` 的一次性只读结构校验与无缝配置迁移；`SaveSettings` 新增 `SaveWorldPreferences()` 即时落盘。
+- 按 GPL-3.0 协议打包生成 `C4D-Marking-Menu-2023-2027-v0.15.0.zip`（内含 `2023`、`2024`、`2025`、`2026-2027` 四个目录及 `LICENSE`）与配套完整源码包 `C4D-Marking-Menu-2023-2027-v0.15.0-Source-GPLv3.zip`。
 - 五组独立 C++20 `/W4` 回归测试全部通过（`gesture_math_test`、`mode_edit_test`、`async_dialog_test`、`button_function_clipboard_test`、`search_and_library_test`），零警告。新增覆盖：单语言英文连续保存不互相覆盖、分类转存预设 `kSubmenu` 归一化、跨条目双语重名拒绝、搜索相关性排序（精确 ID > 精确名称 > 前缀 > 词边界 > 子串 > 帮助说明）、预乘双线性插值无暗边、高分屏 DPI 比例计算、标题栏关闭未保存拦截与显式确定/取消区分。
 - 2023 / 2024 / 2025 / 2026 四套官方 SDK Release 构建与统一打包检查记录于独立工作区 `build/` 与 `dist/`。
 

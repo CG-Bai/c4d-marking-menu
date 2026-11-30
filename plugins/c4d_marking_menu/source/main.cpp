@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 白岛主很优秀 (baibai)
+// Licensed under the GNU General Public License v3.0 (see LICENSE).
+
 #include "sdk_compat.h"
 #include "c4d_resource.h"
 #include "c4d_scenehookdata.h"
@@ -572,8 +576,10 @@ Bool Register()
     if (!RegisterSceneHookPlugin(kSceneHookId, "C4D Marking Menu"_s, 0, MarkingSceneHook::Alloc, kInteractionPriority, 0)) return false;
     if (!RegisterCommandPlugin(kSettingsId, Text("右键滑动菜单 · 设置", "Marking Menu · Settings", g_settings->language), 0, nullptr,
         Text("配置右键快捷菜单", "Configure viewport marking menus", g_settings->language), NewObjClear(SettingsCommand))) return false;
-    GePrint(String("[C4D Marking Menu] v") + String(kPluginVersion) + String(" loaded (Plugin ID ") +
-        String::IntToString(kSettingsId) + String(", SDK ") + String::IntToString(API_VERSION) + String(" / Windows)."));
+    GePrint(String("[C4D Marking Menu] v") + String(kPluginVersion) + String(" (") + String(kPluginLicense) +
+        String(") loaded — Plugin IDs ") + String::IntToString(kSettingsId) + String("/") +
+        String::IntToString(kSceneHookId) + String("/") + String::IntToString(kDispatcherId) +
+        String(", SDK ") + String::IntToString(API_VERSION) + String(" / Windows."));
     return true;
 }
 }
