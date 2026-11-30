@@ -9,11 +9,11 @@
 
 ## 界面预览
 
-![界面预览 1](<image/image (1).png>)
-![界面预览 2](<image/image (2).png>)
-![界面预览 3](<image/image (3).png>)
-![界面预览 4](<image/image (4).png>)
-
+| 右键滑动呼出 | 二级菜单展开 |
+| :---: | :---: |
+| ![预览 1](<image/image (1).png>) | ![预览 2](<image/image (2).png>) |
+| **菜单设置面板** | **全部命令搜索** |
+| ![预览 3](<image/image (3).png>) | ![预览 4](<image/image (4).png>) |
 ---
 
 ## 功能特性
