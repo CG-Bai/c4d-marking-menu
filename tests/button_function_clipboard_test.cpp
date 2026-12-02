@@ -11,7 +11,7 @@ struct Button
     std::string label,labelEn;
     std::vector<Button> children;
 };
-struct Menu { Button slots[8]; std::vector<Button> extras; };
+struct Menu { int radialMask=0xFF; Button slots[8]; std::vector<Button> extras; };
 int main()
 {
     using namespace marking;
@@ -48,14 +48,14 @@ int main()
         "an explicitly copied unassigned button clears bindings without clearing appearance or identity");
     BatchMenuStore<Menu,Button> editor; editor.selected=3;
     for (int mode=0;mode<kModeCount;++mode)
-    { editor.menus[mode][0].slots[0].action=10+mode; editor.menus[mode][0].slots[0].style=50+mode; }
+    { editor.MenuAt(0,mode).slots[0].action=10+mode; editor.MenuAt(0,mode).slots[0].style=50+mode; }
     source.action=14039; clipboard.Copy(source);
     const CapturedMenuTarget<Button> captured(editor,0,{0,0});
     captured.Apply(editor,[&](Button& slot){ clipboard.Paste(slot); });
     for (int mode=0;mode<kModeCount;++mode)
-        check(editor.menus[mode][0].slots[0].action==(mode<2 ? 14039 : 10+mode) && editor.menus[mode][0].slots[0].style==50+mode,
+        check(editor.MenuAt(0,mode).slots[0].action==(mode<2 ? 14039 : 10+mode) && editor.MenuAt(0,mode).slots[0].style==50+mode,
             "batch paste changes only selected copies and preserves each mode's independent style");
-    check(editor.menus[0][1].slots[0].action==0,"pasting leaves other mouse shortcuts unchanged");
+    check(editor.MenuAt(1,0).slots[0].action==0,"pasting leaves other mouse shortcuts unchanged");
     std::printf("Function clipboard snapshots, names, IDs, submenus and batch paste: %s\n",failures ? "FAILED" : "PASSED");
     return failures ? 1 : 0;
 }

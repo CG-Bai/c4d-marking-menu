@@ -41,11 +41,11 @@ inline void BeginHoverRow(GeDialog& dialog,Int32 group,Int32 columns,const Vecto
 #endif
     dialog.SetDefaultColor(group,COLOR_BG,normal);
 }
-inline void RowBackground(GeDialog& dialog,Int32 group,Bool highlight,const Vector& normal)
+inline void RowBackground(GeDialog& dialog,Int32 group,Bool highlight,const Vector& normal,const Vector& highlightColor=Vector(0.44))
 {
     // A single parent background owns the highlight. Do not remap button,
     // combo or edit gadget palettes, which can retain their cached colors.
-    const Vector fill=highlight ? Vector(0.44) : normal;
+    const Vector fill=highlight ? highlightColor : normal;
 #if API_VERSION >= 2024000
     dialog.SetDefaultColor(group,COLOR_BG_GROUP_ROUNDED,fill);
 #endif

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #ifndef MARKING_MENU_EDIT_BUFFER_H
 #define MARKING_MENU_EDIT_BUFFER_H
 #include "settings_model.h"
@@ -5,28 +6,59 @@
 
 namespace marking
 {
-struct MenuEditBuffer : BatchMenuStore<Profile,Slot>
+struct MenuEditBuffer : BatchMenuStore<Profile, Slot>
 {
     void Load(const Settings& saved)
-    { for (Int32 m=0;m<kModeCount;++m) for (Int32 p=0;p<3;++p) menus[m][p]=ModeMenu(saved,m,p); }
-    void BuildApplied(const Settings& saved,Settings& output) const
     {
-        Settings result=saved;
-        for (Int32 m=0;m<kModeCount;++m) for (Int32 p=0;p<3;++p) ModeMenu(result,m,p)=menus[m][p];
-        output=result;
+        Settings copy = saved;
+        EnsureShortcutSets(copy);
+        banks.clear();
+        banks.reserve(copy.shortcutSets.size());
+        for (const auto& set : copy.shortcutSets)
+        {
+            Bank bank;
+            bank.setUid = set.uid;
+            if (set.uid > lastIssuedSetUid) lastIssuedSetUid = set.uid;
+            for (Int32 m = 0; m < kModeCount; ++m)
+            {
+                bank.modes[m] = set.modes[m];
+                for (const auto& extra : bank.modes[m].extras)
+                    if (extra.uid > lastIssuedUid) lastIssuedUid = extra.uid;
+            }
+            banks.push_back(std::move(bank));
+        }
+    }
+    void BuildApplied(const Settings& saved, Settings& output) const
+    {
+        Settings result = saved;
+        EnsureShortcutSets(result);
+        const size_t count = std::min(result.shortcutSets.size(), banks.size());
+        result.shortcutSets.resize(count);
+        for (size_t s = 0; s < count; ++s)
+        {
+            result.shortcutSets[s].uid = banks[s].setUid;
+            for (Int32 m = 0; m < kModeCount; ++m) result.shortcutSets[s].modes[m] = banks[s].modes[m];
+        }
+        output = std::move(result);
     }
 };
+
 struct EditorSnapshot
 {
     BaseContainer settings;
-    Bool initialized=false;
-    void Capture(const Settings& draft,const MenuEditBuffer& editing)
-    { Settings applied; editing.BuildApplied(draft,applied); Encode(applied,settings); initialized=true; }
-    Bool Changed(const Settings& draft,const MenuEditBuffer& editing) const
+    Bool initialized = false;
+    void Capture(const Settings& draft, const MenuEditBuffer& editing)
+    {
+        Settings applied; editing.BuildApplied(draft, applied);
+        settings.FlushAll();
+        Encode(applied, settings); initialized = true;
+    }
+    Bool Changed(const Settings& draft, const MenuEditBuffer& editing) const
     {
         if (!initialized) return false;
-        Settings applied; editing.BuildApplied(draft,applied); BaseContainer current; Encode(applied,current);
-        return current!=settings;
+        Settings applied; editing.BuildApplied(draft, applied);
+        BaseContainer current; Encode(applied, current);
+        return current != settings;
     }
 };
 }

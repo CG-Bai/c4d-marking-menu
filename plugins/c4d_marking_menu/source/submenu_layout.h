@@ -6,7 +6,7 @@
 
 namespace marking
 {
-struct RootTarget { ButtonRect rect; bool submenu=false; };
+struct RootTarget { ButtonRect rect; bool submenu=false; bool visible=true; };
 struct PopupLayout
 {
     ButtonRect bounds{};
@@ -104,13 +104,15 @@ inline MenuSelection SelectMenu(double x,double y,int deadZone,const std::vector
         // Sector dispatch is suspended while travelling to a child. Only an
         // actual different root button can switch away from the open submenu.
         for (int i=0;i<static_cast<int>(roots.size());++i)
-            if (roots[i].rect.Contains(x,y)) return {i,-1,roots[i].submenu ? i : -1};
+            if (roots[i].visible && roots[i].rect.Contains(x,y)) return {i,-1,roots[i].submenu ? i : -1};
         return {-1,-1,currentOpen};
     }
     for (int i=0;i<static_cast<int>(roots.size());++i)
-        if (roots[i].rect.Contains(x,y)) return {i,-1,roots[i].submenu ? i : -1};
+        if (roots[i].visible && roots[i].rect.Contains(x,y)) return {i,-1,roots[i].submenu ? i : -1};
     if (roots.size()>8 && y>=roots[8].rect.y) return {};
-    return allowSectors ? MenuSelection{Direction(x,y,deadZone),-1,-1} : MenuSelection{};
+    if (!allowSectors) return {};
+    const int dir=Direction(x,y,deadZone);
+    return (dir>=0 && dir<static_cast<int>(roots.size()) && roots[dir].visible) ? MenuSelection{dir,-1,-1} : MenuSelection{};
 }
 }
 #endif

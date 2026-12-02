@@ -7,7 +7,7 @@
 
 namespace marking
 {
-inline constexpr const char* kPluginVersion = "0.15.0";
+inline constexpr const char* kPluginVersion = "0.16.0";
 inline constexpr const char* kPluginLicense = "GPL-3.0";
 
 // Official unique Plugin IDs assigned on Maxon PluginCafe to 白岛主很优秀:
@@ -21,7 +21,7 @@ inline constexpr int kDispatcherId = 1075322;
 // Pre-v0.15.0 local development ID, checked read-only once for seamless preference migration.
 inline constexpr int kLegacySettingsId = 1000001;
 
-inline constexpr int kSchema = 11;
+inline constexpr int kSchema = 12;
 // RMB dispatch needs interaction priority >= 2000 in some C4D tools (Maxon forum topic 14149).
 inline constexpr int kInteractionPriority = 2500;
 }

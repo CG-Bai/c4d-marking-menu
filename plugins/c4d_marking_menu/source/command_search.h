@@ -10,6 +10,7 @@
 #ifdef DrawText
 #undef DrawText
 #endif
+#include "modern_ui.h"
 
 namespace marking
 {
@@ -224,7 +225,7 @@ public:
 class CommandSearchDialog : public AsyncDialog
 {
     friend class CommandSearchTree;
-    enum { SEARCH = 20, RESULTS = 21, COUNT = 22, DETAIL = 23, REFRESH = 24 };
+    enum { CS_FRAME = 10, CS_HEADER, CS_BODY, CS_SEARCH_CARD, CS_FOOTER, SEARCH = 20, RESULTS = 21, REFRESH = 24 };
     const CommandCatalog* _catalog = nullptr;
     TreeViewCustomGui* _tree = nullptr;
     CommandSearchTree _functions;
@@ -232,7 +233,20 @@ class CommandSearchDialog : public AsyncDialog
     Int32 _language = 0, _selected = -1, _command = 0;
     Int32 _sortColumn = 0; // 0 = relevance / default name order.
     Bool _sortAscending = true;
+    String _detail;
+    ui::DialogHeaderArea _header;
+    ui::DialogFooterArea _footer;
     String T(const Char* zh, const Char* en) const { return Text(zh, en, _language); }
+    void RefreshFooter()
+    {
+        const Bool canUse = _catalog && _selected >= 0 && _selected < static_cast<Int32>(_rows.size());
+        _footer.Sync(_detail, {
+            {REFRESH, T("刷新列表", "Refresh"), false, true, 92},
+            {IDC_CANCEL, T("取消", "Cancel"), false, true, 84},
+            {IDC_OK, T("使用此功能", "Use Function"), true, canUse, 116}
+        });
+        _footer.Redraw();
+    }
     const SearchCommand* Entry(void* item) const
     {
         if (!item || !_catalog) return nullptr;
@@ -287,10 +301,13 @@ class CommandSearchDialog : public AsyncDialog
             _tree->SetRoot(this, &_functions, this); _tree->Refresh();
             if (!_rows.empty()) _tree->MakeVisible(&_rows.front());
         }
-        SetString(COUNT, String::IntToString(static_cast<Int32>(_rows.size())) + T(" 个结果 / ", " matches / ") +
-            String::IntToString(static_cast<Int32>(_catalog->commands.size())) + T(" 个命令（点击表头可排序，拖动分隔线可调列宽）", " commands (click header to sort, drag divider to resize)"));
-        SetString(DETAIL, T("选择一项后点“使用此功能”，或双击结果。", "Select a result and use it, or double-click the result."));
-        Enable(IDC_OK, false);
+        const String badge = String::IntToString(static_cast<Int32>(_rows.size())) + String(" / ") +
+            String::IntToString(static_cast<Int32>(_catalog->commands.size()));
+        _header.Sync(T("搜索全部命令", "Search All Commands"),
+            T("支持按名称、ID、插件或说明过滤；点击表头可排序，双击结果直接应用。", "Filter by name, ID, plugin, or info. Click headers to sort; double-click to apply."), badge);
+        _header.Redraw();
+        _detail = T("选择一项后点“使用此功能”，或双击结果。", "Select a result and click Use Function, or double-click.");
+        RefreshFooter();
     }
     void ToggleHeaderSort(Int32 column)
     {
@@ -302,11 +319,11 @@ class CommandSearchDialog : public AsyncDialog
     void Select(Int32 position)
     {
         _selected = position;
-        if (!_catalog || _selected < 0 || _selected >= static_cast<Int32>(_rows.size())) { _selected = -1; Enable(IDC_OK, false); return; }
+        if (!_catalog || _selected < 0 || _selected >= static_cast<Int32>(_rows.size())) { _selected = -1; RefreshFooter(); return; }
         const auto& command = _catalog->commands[_rows[_selected].commandIndex];
-        SetString(DETAIL, SearchCellText(command, kSearchName, _language) + String(" · ") +
-            CommandTypeName(command.type, _language) + String(" · ") + String::IntToString(command.id));
-        Enable(IDC_OK, true);
+        _detail = SearchCellText(command, kSearchName, _language) + String("  ·  ") +
+            CommandTypeName(command.type, _language) + String("  ·  ID ") + String::IntToString(command.id);
+        RefreshFooter();
     }
     void Accept()
     {
@@ -315,17 +332,39 @@ class CommandSearchDialog : public AsyncDialog
         Finish(true);
     }
 public:
-    explicit CommandSearchDialog(Int32 language) : _language(language) { DialogLanguage(language); }
+    explicit CommandSearchDialog(Int32 language) : _language(language)
+    {
+        DialogLanguage(language);
+        _footer.SetClickHandler([this](Int32 action, Int32)
+        {
+            if (action == IDC_CANCEL) { Detach(); _tree = nullptr; Finish(false); }
+            else if (action == IDC_OK) Accept();
+            else if (action == REFRESH) { Detach(); _catalog = &SharedCommandCatalog(true); Fill(); }
+        });
+    }
     void DestroyWindow() override { _tree = nullptr; }
     Int32 Value() const { return _command; }
     Bool CreateLayout() override
     {
         SetTitle(T("搜索全部命令", "Search All Commands"));
-        GroupBorderSpace(12, 12, 12, 12); GroupSpace(6, 8);
-        GroupBegin(10, BFH_SCALEFIT | BFV_TOP, 3, 1, String(), 0);
-        AddStaticText(0, BFH_LEFT, 0, 0, T("搜索", "Search"), 0);
-        AddEditText(SEARCH, BFH_SCALEFIT, 400); AddButton(REFRESH, BFH_LEFT, 90, 0, T("刷新", "Refresh")); GroupEnd();
-        AddStaticText(COUNT, BFH_SCALEFIT, 0, 0, String(), 0);
+        GroupBegin(CS_FRAME, BFH_SCALEFIT | BFV_SCALEFIT, 1, 0, String(), 0);
+        GroupBorderSpace(0, 0, 0, 0); GroupSpace(0, 0);
+        SetDefaultColor(CS_FRAME, COLOR_BG, ui::kCanvas);
+
+        AddUserArea(CS_HEADER, BFH_SCALEFIT | BFV_TOP, 0, SizePix(54));
+        AttachUserArea(_header, CS_HEADER);
+
+        GroupBegin(CS_BODY, BFH_SCALEFIT | BFV_SCALEFIT, 1, 0, String(), 0);
+        GroupBorderSpace(12, 10, 12, 10); GroupSpace(0, 8);
+        SetDefaultColor(CS_BODY, COLOR_BG, ui::kCanvas);
+
+        GroupBegin(CS_SEARCH_CARD, BFH_SCALEFIT | BFV_TOP, 2, 1, String(), ui::RoundedGroupFlag());
+        GroupBorderSpace(12, 8, 12, 8); GroupSpace(10, 0);
+        ui::StyleDarkCard(*this, CS_SEARCH_CARD, ui::kCard);
+        AddStaticText(0, BFH_LEFT | BFV_CENTER, 0, 0, T("关键词 / 命令 ID", "Query / ID"), 0);
+        AddEditText(SEARCH, BFH_SCALEFIT, 400);
+        GroupEnd();
+
         BaseContainer properties;
         properties.SetBool(TREEVIEW_BORDER, true); properties.SetBool(TREEVIEW_HIDE_LINES, true);
         properties.SetBool(TREEVIEW_NO_MULTISELECT, true); properties.SetBool(TREEVIEW_HAS_HEADER, true);
@@ -341,16 +380,19 @@ public:
         _tree->SetLayout(6, columns);
         for (Int32 column = kSearchIcon; column <= kSearchId; ++column) _tree->SetColumnWidthUser(column, SearchColumnWidth(column));
         UpdateHeaders();
-        AddStaticText(DETAIL, BFH_SCALEFIT, 0, 0, String(), 0);
-        GroupBegin(12, BFH_RIGHT | BFV_TOP, 2, 1, String(), 0);
-        AddButton(IDC_OK, BFH_LEFT, 140, 0, T("使用此功能", "Use This Function"));
-        AddButton(IDC_CANCEL, BFH_LEFT, 100, 0, T("取消", "Cancel")); GroupEnd(); return true;
+        GroupEnd(); // CS_BODY
+
+        AddUserArea(CS_FOOTER, BFH_SCALEFIT | BFV_BOTTOM, 0, SizePix(46));
+        AttachUserArea(_footer, CS_FOOTER);
+        GroupEnd();
+        return true;
     }
     Bool InitValues() override
     {
         _catalog = &SharedCommandCatalog(false);
-        Fill(); Activate(SEARCH); return true;
+        Fill(); Activate(SEARCH); SetTimer(120); return true;
     }
+    void Timer(const BaseContainer&) override { _footer.ClearStaleHover(); }
     Bool Command(Int32 id, const BaseContainer&) override
     {
         if (id == IDC_CANCEL) { Detach(); _tree = nullptr; Finish(false); }
@@ -363,8 +405,10 @@ public:
 
 class CommandIdDialog : public AsyncDialog
 {
-    enum { CID_ACTION = 20, CID_SUBID = 21, CID_RESOLVED = 22 };
+    enum { CID_FRAME = 10, CID_HEADER, CID_BODY, CID_CARD, CID_FOOTER, CID_ACTION = 20, CID_SUBID = 21 };
     Int32 _language = 0, _action = 0, _subId = 0;
+    ui::DialogHeaderArea _header;
+    ui::DialogFooterArea _footer;
     String T(const Char* zh, const Char* en) const { return Text(zh, en, _language); }
     void RefreshPreview()
     {
@@ -372,57 +416,82 @@ class CommandIdDialog : public AsyncDialog
         GetInt32(CID_SUBID, _subId);
         _action = Max(0, _action);
         _subId = Max(0, _subId);
+        String resolvedText;
+        Bool valid = true;
         if (_action == 0)
         {
-            SetString(CID_RESOLVED, T("0 = 未分配", "0 = Unassigned"));
-            Enable(IDC_OK, true);
-            return;
+            resolvedText = T("0 = 未分配", "0 = Unassigned");
         }
-        if (_action == kCustom)
+        else if (_action == kCustom)
         {
-            SetString(CID_RESOLVED, T("命令 ID 1 为内部保留值，请输入实际 C4D 命令 ID。", "Command ID 1 is reserved. Enter a valid Cinema 4D Command ID."));
-            Enable(IDC_OK, false);
-            return;
-        }
-        const String resolved = ActionName(_action, _language);
-        if (resolved.IsPopulated())
-        {
-            String info = T("识别到功能：", "Resolved: ") + resolved;
-            if (BasePlugin* plugin = SearchCommandPlugin(_action))
-                info += String(" (") + CommandTypeName(plugin->GetPluginType(), _language) + String(")");
-            SetString(CID_RESOLVED, info);
+            resolvedText = T("命令 ID 1 为内部保留值，请输入实际 C4D 命令 ID。", "Command ID 1 is reserved. Enter a valid Command ID.");
+            valid = false;
         }
         else
         {
-            SetString(CID_RESOLVED, T("当前 C4D 未注册此命令 ID（仍可保存，以便在安装了对应插件的环境中生效）。",
-                "Not registered in this Cinema 4D instance (can still be saved for environments where the plugin is installed)."));
+            const String resolved = ActionName(_action, _language);
+            if (resolved.IsPopulated())
+            {
+                resolvedText = T("识别到功能：", "Resolved: ") + resolved;
+                if (BasePlugin* plugin = SearchCommandPlugin(_action))
+                    resolvedText += String(" (") + CommandTypeName(plugin->GetPluginType(), _language) + String(")");
+            }
+            else
+            {
+                resolvedText = T("当前 C4D 未注册此 ID（仍可保存，便于兼容已装对应插件的环境）。",
+                    "Not registered in this C4D instance (still saveable for environments with that plugin).");
+            }
         }
-        Enable(IDC_OK, true);
+        _footer.Sync(resolvedText, {
+            {IDC_CANCEL, T("取消", "Cancel"), false, true, 84},
+            {IDC_OK, T("确定", "OK"), true, valid, 94}
+        });
+        _footer.Redraw();
     }
 public:
     CommandIdDialog(Int32 action, Int32 subId, Int32 language)
         : _language(language), _action(action > kCustom ? action : 0), _subId(Max(0, subId))
     {
         DialogLanguage(language);
+        _footer.SetClickHandler([this](Int32 actionId, Int32)
+        {
+            if (actionId == IDC_CANCEL) Finish(false);
+            else if (actionId == IDC_OK) { RefreshPreview(); if (_action != kCustom) Finish(true); }
+        });
     }
     Int32 Action() const { return _action; }
     Int32 SubId() const { return _subId; }
     Bool CreateLayout() override
     {
-        SetTitle(T("输入命令 ID", "Enter Command ID"));
-        GroupBorderSpace(14, 14, 14, 14); GroupSpace(8, 10);
-        AddStaticText(0, BFH_LEFT, 0, 0, T("可直接绑定命令 ID 与可选子 ID（如第三方插件命令或带子 ID 的命令）。",
-            "Bind an explicit Command ID and optional Sub-ID (e.g. third-party plugins or sub-commands)."), 0);
-        GroupBegin(10, BFH_SCALEFIT | BFV_TOP, 4, 1, String(), 0); GroupSpace(10, 0);
+        const String title = T("输入命令 ID", "Enter Command ID");
+        SetTitle(title);
+
+        GroupBegin(CID_FRAME, BFH_SCALEFIT | BFV_SCALEFIT, 1, 0, String(), 0);
+        GroupBorderSpace(0, 0, 0, 0); GroupSpace(0, 0);
+        SetDefaultColor(CID_FRAME, COLOR_BG, ui::kCanvas);
+
+        _header.Sync(title, T("可直接绑定命令 ID 与可选子 ID（支持第三方插件命令）。",
+            "Bind an explicit Command ID and optional Sub-ID (supports third-party plugins)."), String("ID"));
+        AddUserArea(CID_HEADER, BFH_SCALEFIT | BFV_TOP, 0, SizePix(54));
+        AttachUserArea(_header, CID_HEADER);
+
+        GroupBegin(CID_BODY, BFH_SCALEFIT | BFV_SCALEFIT, 1, 0, String(), 0);
+        GroupBorderSpace(16, 14, 16, 14);
+        SetDefaultColor(CID_BODY, COLOR_BG, ui::kCanvas);
+
+        GroupBegin(CID_CARD, BFH_SCALEFIT | BFV_TOP, 4, 1, String(), ui::RoundedGroupFlag());
+        GroupBorderSpace(14, 12, 14, 12); GroupSpace(12, 0);
+        ui::StyleDarkCard(*this, CID_CARD, ui::kCard);
         AddStaticText(0, BFH_LEFT | BFV_CENTER, 0, 0, T("命令 ID", "Command ID"), 0);
         AddEditNumberArrows(CID_ACTION, BFH_LEFT, 130);
         AddStaticText(0, BFH_LEFT | BFV_CENTER, 0, 0, T("子 ID", "Sub-ID"), 0);
         AddEditNumberArrows(CID_SUBID, BFH_LEFT, 95);
         GroupEnd();
-        AddStaticText(CID_RESOLVED, BFH_SCALEFIT, 0, 0, String(), 0);
-        GroupBegin(12, BFH_RIGHT | BFV_BOTTOM, 2, 1, String(), 0);
-        AddButton(IDC_OK, BFH_LEFT, 110, 0, T("确定", "OK"));
-        AddButton(IDC_CANCEL, BFH_LEFT, 100, 0, T("取消", "Cancel"));
+
+        GroupEnd(); // CID_BODY
+
+        AddUserArea(CID_FOOTER, BFH_SCALEFIT | BFV_BOTTOM, 0, SizePix(46));
+        AttachUserArea(_footer, CID_FOOTER);
         GroupEnd();
         return true;
     }
@@ -430,9 +499,10 @@ public:
     {
         SetInt32(CID_ACTION, _action, 0, 2147483000);
         SetInt32(CID_SUBID, _subId, 0, 1000000);
-        RefreshPreview();
+        RefreshPreview(); SetTimer(120);
         return true;
     }
+    void Timer(const BaseContainer&) override { _footer.ClearStaleHover(); }
     Bool Command(Int32 id, const BaseContainer&) override
     {
         if (id == IDC_CANCEL) Finish(false);

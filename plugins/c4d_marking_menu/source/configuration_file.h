@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #ifndef MARKING_CONFIGURATION_FILE_H
 #define MARKING_CONFIGURATION_FILE_H
 #include "settings_model.h"
@@ -29,21 +30,64 @@ inline Bool EncodedProfileValid(const BaseContainer& bc, Int32 schema)
     }
     return true;
 }
+inline Bool EncodedShortcutSetValid(const BaseContainer& bc, Int32 schema)
+{
+    const Int32 mouse = bc.GetInt32(4, kMouseRight);
+    const Int32 modifiers = bc.GetInt32(5, 0);
+    const Int32 holdKey = bc.GetInt32(6, 0);
+    if (mouse < 0 || mouse >= kMouseCount || (modifiers & ~kModAll) != 0 || !ValidHoldKeyVk(holdKey)) return false;
+    if (bc.GetString(2).GetLength() > 512 || bc.GetString(3).GetLength() > 512) return false;
+    for (Int32 m = 0; m < kModeCount; ++m)
+    {
+        const BaseContainer* profile = bc.GetContainerInstance(100 + m);
+        if (!profile || !EncodedProfileValid(*profile, schema)) return false;
+    }
+    return true;
+}
+inline Bool EncodedPrimaryPresetValid(const BaseContainer& bc, Int32 schema)
+{
+    const String zh = bc.GetString(1), en = bc.GetString(2);
+    if ((!zh.IsPopulated() && !en.IsPopulated()) || zh.GetLength() > 512 || en.GetLength() > 512) return false;
+    const BaseContainer* profile = bc.GetContainerInstance(10);
+    return profile && EncodedProfileValid(*profile, schema);
+}
 inline Bool EncodedConfigurationValid(const BaseContainer& bc)
 {
     const Int32 schema = bc.GetInt32(1);
     if (bc.GetType(1) != DA_LONG || schema < 1 || schema > kSchema) return false;
-    const Bool legacyBanks = (schema >= 7 && schema <= 9) || schema >= 11;
-    for (Int32 mode = 0; mode < (legacyBanks ? (schema >= 8 && schema <= 9 ? kConfigurationModeCount : kModeCount) : 1); ++mode)
+
+    if (schema >= 12)
     {
-        const BaseContainer* bank = legacyBanks ? bc.GetContainerInstance(100 + mode) : &bc;
-        if (!bank) return false;
-        for (Int32 p = 0; p < 3; ++p)
+        const Int32 setCount = bc.GetInt32(21);
+        if (setCount < 1 || setCount > kMaxShortcutSets) return false;
+        for (Int32 i = 0; i < setCount; ++i)
         {
-            const BaseContainer* profile = bank->GetContainerInstance(100 + p);
-            if (!profile || !EncodedProfileValid(*profile, schema)) return false;
+            const BaseContainer* setBc = bc.GetContainerInstance(1000 + i);
+            if (!setBc || !EncodedShortcutSetValid(*setBc, schema)) return false;
+        }
+        const Int32 priCount = bc.GetInt32(22);
+        if (priCount < 0 || priCount > kMaxPrimaryPresets) return false;
+        for (Int32 i = 0; i < priCount; ++i)
+        {
+            const BaseContainer* pri = bc.GetContainerInstance(2000 + i);
+            if (!pri || !EncodedPrimaryPresetValid(*pri, schema)) return false;
         }
     }
+    else
+    {
+        const Bool legacyBanks = (schema >= 7 && schema <= 9) || schema == 11;
+        for (Int32 mode = 0; mode < (legacyBanks ? (schema >= 8 && schema <= 9 ? kConfigurationModeCount : kModeCount) : 1); ++mode)
+        {
+            const BaseContainer* bank = legacyBanks ? bc.GetContainerInstance(100 + mode) : &bc;
+            if (!bank) return false;
+            for (Int32 p = 0; p < 3; ++p)
+            {
+                const BaseContainer* profile = bank->GetContainerInstance(100 + p);
+                if (!profile || !EncodedProfileValid(*profile, schema)) return false;
+            }
+        }
+    }
+
     const Int32 count = schema >= 7 ? bc.GetInt32(20) : 0;
     if (count < 0 || count > kMaxLibraryMenus) return false;
     for (Int32 i = 0; i < count; ++i)
@@ -63,8 +107,6 @@ inline Bool LoadSavedConfiguration(Settings& result)
             return true;
         }
     }
-    // Seamless one-time upgrade from pre-v0.15.0 local development ID 1000001.
-    // Validate the full container structure first so unrelated plugins' data is never misread.
     if (kLegacySettingsId != kSettingsId)
     {
         if (const BaseContainer* legacy = GetWorldPluginData(kLegacySettingsId))

@@ -58,9 +58,9 @@ inline Settings ScaleSettingsForDpi(Settings s, double dpiScale)
         if (slot.overrideStyle) slot.style = ScaleStyleForDpi(slot.style, d);
         for (auto& child : slot.children) if (child.overrideStyle) child.style = ScaleStyleForDpi(child.style, d);
     };
-    for (Int32 m = 0; m < kModeCount; ++m) for (Int32 p = 0; p < 3; ++p)
+    for (auto& set : s.shortcutSets) for (Int32 m = 0; m < kModeCount; ++m)
     {
-        Profile& menu = ModeMenu(s, m, p);
+        Profile& menu = set.modes[m];
         for (auto& slot : menu.slots) scaleSlot(slot);
         for (auto& slot : menu.extras) scaleSlot(slot);
     }

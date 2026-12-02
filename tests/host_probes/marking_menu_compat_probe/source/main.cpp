@@ -37,7 +37,7 @@ void RunTests()
     check(API_VERSION >= 2026000 && API_VERSION < 2027000, "checks compiled for Cinema 4D 2026");
     Settings defaults; Defaults(defaults);
     BaseContainer encoded; Encode(defaults, encoded);
-    check(kSchema == 11 && EncodedConfigurationValid(encoded), "four mode banks encode as valid schema 11");
+    check(kSchema == 12 && EncodedConfigurationValid(encoded), "dynamic shortcut sets and preset libraries encode as valid schema 12");
     Settings decoded; Decode(encoded, decoded); BaseContainer roundtrip; Encode(decoded, roundtrip);
     check(roundtrip == encoded, "all four banks and stable IDs survive normalization unchanged");
     const Filename file(String((outDir + "/validation-v" + kPluginVersion + ".c4dmenu").c_str()));

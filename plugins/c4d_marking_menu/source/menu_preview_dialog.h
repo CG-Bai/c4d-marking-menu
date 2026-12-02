@@ -1,8 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #ifndef MARKING_MENU_PREVIEW_DIALOG_H
 #define MARKING_MENU_PREVIEW_DIALOG_H
 #include "menu_graphics.h"
 #include "submenu_layout.h"
 #include "async_dialog.h"
+#include "modern_ui.h"
 
 namespace marking
 {
@@ -31,7 +33,7 @@ public:
         const MenuOffset size=LabelSize(*measure,name,style,icon!=nullptr);
         const Int32 width=size.x,height=size.y;
         measure->EndDraw();
-        _width=Max(320,width+16); _height=112;
+        _width=Max(320,width+16); _height=104;
         Add(LabelTile(name,width,height,style.background,style.border,style.foreground,20,style,false,icon),
             {(_width-width)/2.0,(_height-height)/2.0,static_cast<double>(width),static_cast<double>(height)});
     }
@@ -76,7 +78,7 @@ public:
     void DrawMsg(Int32 x1,Int32 y1,Int32 x2,Int32 y2,const BaseContainer&) override
     {
         OffScreenOn(); SetClippingRegion(x1,y1,x2,y2);
-        DrawSetPen(COLOR_BG); DrawRectangle(0,0,GetWidth()-1,GetHeight()-1);
+        DrawSetPen(ui::kCanvas); DrawRectangle(0,0,GetWidth(),GetHeight());
         const Int32 offsetX=_sample ? Max(0,(GetWidth()-_width)/2) : 0;
         for (Int32 i=0;i<static_cast<Int32>(_tiles.size());++i)
             if (BaseBitmap* tile=_tiles[i])
@@ -92,18 +94,39 @@ class MenuPreviewDialog : public AsyncDialog
     Settings _settings;
     Slot _menu;
     MenuPreviewArea _area;
+    ui::DialogHeaderArea _header;
+    ui::DialogFooterArea _footer;
 public:
-    MenuPreviewDialog(const Settings& settings,const Slot& menu) : _settings(settings),_menu(menu) { DialogLanguage(settings.language); ReadOnlyWindow(); }
+    MenuPreviewDialog(const Settings& settings,const Slot& menu) : _settings(settings),_menu(menu)
+    {
+        DialogLanguage(settings.language); ReadOnlyWindow();
+        _footer.SetClickHandler([this](Int32 action, Int32) { if (action == IDC_CANCEL) Finish(false); });
+    }
     Bool CreateLayout() override
     {
-        SetTitle(Text("二级菜单预览 · ","Submenu Preview · ",_settings.language)+SlotName(_menu,_settings.language));
-        GroupBegin(70,BFH_SCALEFIT | BFV_SCALEFIT,1,0,String(),0); GroupBorderSpace(8,8,8,8);
-        AddStaticText(0,BFH_LEFT,0,0,Text("预览当前草稿；不会执行命令。","Preview of the current draft. Commands are not executed.",_settings.language),0);
+        const String title = Text("二级菜单预览 · ","Submenu Preview · ",_settings.language)+SlotName(_menu,_settings.language);
+        SetTitle(title);
+        GroupBegin(70,BFH_SCALEFIT | BFV_SCALEFIT,1,0,String(),0);
+        GroupBorderSpace(0,0,0,0); GroupSpace(0,0);
+        SetDefaultColor(70, COLOR_BG, ui::kCanvas);
+
+        _header.Sync(title, Text("预览当前草稿效果；点击按钮不会执行命令。","Preview of the current draft. Commands are not executed.",_settings.language),
+            String::IntToString(static_cast<Int32>(_menu.children.size())) + Text(" 项", " items", _settings.language));
+        AddUserArea(73, BFH_SCALEFIT | BFV_TOP, 0, SizePix(54)); AttachUserArea(_header, 73);
+
         ScrollGroupBegin(71,BFH_SCALEFIT | BFV_SCALEFIT,SCROLLGROUP_VERT | SCROLLGROUP_HORIZ);
+        SetDefaultColor(71, COLOR_BG, ui::kCanvas);
         _area.Submenu(_settings,_menu);
-        AddUserArea(72,BFH_SCALEFIT | BFV_TOP); AttachUserArea(_area,72); GroupEnd();
-        AddButton(IDC_CANCEL,BFH_LEFT,120,0,Text("关闭预览","Close Preview",_settings.language)); GroupEnd(); return true;
+        AddUserArea(72,BFH_SCALEFIT | BFV_TOP); AttachUserArea(_area,72);
+        GroupEnd();
+
+        _footer.Sync(String(), {{IDC_CANCEL, Text("关闭预览","Close Preview",_settings.language), true, true, 108}});
+        AddUserArea(74, BFH_SCALEFIT | BFV_BOTTOM, 0, SizePix(46)); AttachUserArea(_footer, 74);
+
+        GroupEnd(); return true;
     }
+    Bool InitValues() override { SetTimer(120); return true; }
+    void Timer(const BaseContainer&) override { _footer.ClearStaleHover(); }
     Bool Command(Int32 id,const BaseContainer&) override { if (id==IDC_CANCEL) Finish(false); return true; }
 };
 }

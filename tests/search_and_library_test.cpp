@@ -1,4 +1,5 @@
 #include "../plugins/c4d_marking_menu/source/plugin_ids.h"
+#include "../plugins/c4d_marking_menu/source/trigger_binding.h"
 #include "../plugins/c4d_marking_menu/source/configuration_logic.h"
 #include "../plugins/c4d_marking_menu/source/search_ranking.h"
 #include "../plugins/c4d_marking_menu/source/overlay_pixels.h"
@@ -136,7 +137,53 @@ int main()
             "DPI scaling enlarges logical dimensions proportionally on 150% and 200% displays");
     }
 
-    std::printf("Plugin IDs, bilingual preset library, search ranking, bilinear sampling and DPI scaling: %s\n",
+    // 5. Custom trigger matching, specificity, hold keys, side buttons, and primary preset naming.
+    {
+        const std::vector<TriggerBinding> triggers = {
+            {kMouseRight, kModNone, 0},       // 0: RMB
+            {kMouseRight, kModCtrl, 0},       // 1: Ctrl+RMB
+            {kMouseRight, kModShift, 0},      // 2: Shift+RMB
+            {kMouseRight, kModNone, 'X'},     // 3: X+RMB
+            {kMouseX2, kModNone, 0},          // 4: Mouse X2
+            {kMouseRight, kModCtrl, 'X'}      // 5: Ctrl+X+RMB
+        };
+        const std::vector<bool> allEnabled(triggers.size(), true);
+        const auto noKeys = [](int) { return false; };
+        const auto xDown = [](int vk) { return vk == 'X'; };
+
+        check(FindBestTriggerMatch(triggers, allEnabled, kMouseRight, kModNone, noKeys) == 0, "plain RMB matches set 0");
+        check(FindBestTriggerMatch(triggers, allEnabled, kMouseRight, kModNone, xDown) == 3, "X+RMB outranks plain RMB by specificity");
+        check(FindBestTriggerMatch(triggers, allEnabled, kMouseRight, kModCtrl, xDown) == 5, "Ctrl+X+RMB outranks Ctrl+RMB");
+        check(FindBestTriggerMatch(triggers, allEnabled, kMouseRight, kModAlt, noKeys) == -1, "Alt+RMB never matches plain RMB (preserves C4D zoom)");
+        check(FindBestTriggerMatch(triggers, allEnabled, kMouseX2, kModNone, noKeys) == 4, "Mouse X2 side button matches set 4");
+
+        // Disabling plain RMB lets native C4D RMB drag-select pass through while X+RMB still triggers.
+        std::vector<bool> noPlainRmb = allEnabled; noPlainRmb[0] = false;
+        check(FindBestTriggerMatch(triggers, noPlainRmb, kMouseRight, kModNone, noKeys) == -1,
+            "disabling plain RMB allows native C4D RMB slide-select to pass through");
+        check(FindBestTriggerMatch(triggers, noPlainRmb, kMouseRight, kModNone, xDown) == 3,
+            "X+RMB still works cleanly when plain RMB is disabled");
+
+        check(FormatTriggerBinding({kMouseRight, kModCtrl, 'X'}, true) == "Ctrl+X+右键", "Chinese trigger formatting");
+        check(FormatTriggerBinding({kMouseRight, kModNone, 'X'}, false) == "X+RMB", "English trigger formatting");
+        const TriggerBinding suggested = SuggestNextTrigger(triggers);
+        check(std::find(triggers.begin(), triggers.end(), suggested) == triggers.end(),
+            "SuggestNextTrigger selects a non-conflicting binding for new shortcut sets");
+
+        // Primary preset bilingual upsert and rename uniqueness.
+        struct PrimaryEntry { std::string label, labelEn; int tag = 0; };
+        std::vector<PrimaryEntry> primaries;
+        check(UpsertNamedPreset(primaries, PrimaryEntry{{}, {}, 1}, std::string("建模主力"), std::string("Modeling Main"), 64, true, true),
+            "save primary menu preset");
+        check(UpsertNamedPreset(primaries, PrimaryEntry{{}, {}, 2}, std::string(), std::string("UV Workflow"), 64, false, true),
+            "save English-only primary preset without overwriting first");
+        check(!RenameNamedPresetAt(primaries, 1, std::string("UV流程"), std::string("Modeling Main"), true, true),
+            "rename primary preset rejects duplicate English name");
+        check(RenameNamedPresetAt(primaries, 1, std::string("UV流程"), std::string("UV Main"), true, true) && primaries[1].labelEn == "UV Main",
+            "rename primary preset accepts unique bilingual names");
+    }
+
+    std::printf("Plugin IDs, custom triggers, bilingual preset libraries, search ranking, bilinear sampling and DPI scaling: %s\n",
         failures ? "FAILED" : "PASSED");
     return failures ? 1 : 0;
 }

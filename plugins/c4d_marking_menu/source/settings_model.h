@@ -1,7 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #ifndef MARKING_SETTINGS_MODEL_H
 #define MARKING_SETTINGS_MODEL_H
 #include "sdk_compat.h"
 #include "plugin_ids.h"
+#include "trigger_binding.h"
 #include "modelingids.h"
 #include "c4d_fielddata.h"
 #include "command_names_generated.h"
@@ -23,9 +25,26 @@ using namespace cinema;
 constexpr Int32 kPoints = -1, kEdges = -2, kPolygons = -3, kModel = -4, kObject = -5;
 constexpr Int32 kCustom = 1, kMaxExtraButtons = 32;
 constexpr Int32 kSubmenu = -6, kFields = -7, kMaxSubmenuButtons = 128;
-constexpr Int32 kMaxLibraryMenus = 64, kLibraryChoice = 2000000000;
+constexpr Int32 kMaxLibraryMenus = 64, kMaxPrimaryPresets = 64, kMaxShortcutSets = 16;
+constexpr Int32 kLibraryChoice = 2000000000;
 inline Bool IsSubmenu(Int32 action) { return action == kSubmenu || NativePreset(action) != nullptr; }
 constexpr Int32 growSelectionCommand = 12558, shrinkSelectionCommand = 12559;
+
+inline Vector DefaultSetAccent(Int32 index)
+{
+    static const Vector kPalette[] = {
+        Vector(0.20, 0.55, 0.85), // Blue (RMB)
+        Vector(0.82, 0.45, 0.17), // Orange (Ctrl+RMB)
+        Vector(0.25, 0.67, 0.43), // Green (Shift+RMB)
+        Vector(0.58, 0.36, 0.82), // Purple
+        Vector(0.18, 0.68, 0.72), // Teal
+        Vector(0.82, 0.32, 0.42), // Coral
+        Vector(0.76, 0.62, 0.18), // Gold
+        Vector(0.36, 0.48, 0.86)  // Indigo
+    };
+    const Int32 count = static_cast<Int32>(sizeof(kPalette) / sizeof(kPalette[0]));
+    return kPalette[(index >= 0 ? index : 0) % count];
+}
 
 struct ButtonStyle
 {
@@ -50,9 +69,31 @@ struct Slot
     Int32 columns = 2;
     std::vector<Slot> children;
 };
+inline Int32 CountRadialMask(Int32 mask)
+{
+    Int32 n = 0;
+    for (Int32 r = 0; r < 8; ++r) if (mask & (1 << r)) ++n;
+    return n;
+}
 struct Profile
 {
     Bool enabled = true;
+    Int32 radialMask = 0xFF; // Bit r (0..7) = whether compass direction r is present.
+    Slot slots[8];
+    std::vector<Slot> extras;
+};
+struct ShortcutSet
+{
+    Int32 uid = 0;
+    String nameZh, nameEn;
+    TriggerBinding trigger;
+    Vector accent = Vector(0.20, 0.55, 0.85);
+    Profile modes[kModeCount];
+};
+struct PrimaryPreset
+{
+    String label, labelEn;
+    Int32 radialMask = 0xFF;
     Slot slots[8];
     std::vector<Slot> extras;
 };
@@ -63,17 +104,56 @@ struct Settings
     Int32 language = 0; // 0 follows C4D, 1 Chinese, 2 English.
     Int32 transparency = 20;
     ButtonStyle style;
-    Profile profiles[3]; // Object/model fallback.
-    Profile modeProfiles[kObjectMode][3];
+    std::vector<ShortcutSet> shortcutSets;
     std::vector<Slot> submenuLibrary;
+    std::vector<PrimaryPreset> primaryLibrary;
+
+    Settings()
+    {
+        shortcutSets.resize(3);
+        for (Int32 i = 0; i < 3; ++i)
+        {
+            shortcutSets[i].uid = i + 1;
+            shortcutSets[i].trigger = DefaultTriggerForIndex(i);
+            shortcutSets[i].accent = DefaultSetAccent(i);
+        }
+    }
 };
+
+inline void EnsureShortcutSets(Settings& settings)
+{
+    if (settings.shortcutSets.empty())
+    {
+        ShortcutSet fallback;
+        fallback.uid = 1;
+        fallback.trigger = DefaultTriggerForIndex(0);
+        fallback.accent = DefaultSetAccent(0);
+        settings.shortcutSets.push_back(std::move(fallback));
+    }
+    Int32 maxUid = 0;
+    for (const auto& set : settings.shortcutSets) maxUid = Max(maxUid, set.uid);
+    std::vector<Int32> seen;
+    for (Int32 i = 0; i < static_cast<Int32>(settings.shortcutSets.size()); ++i)
+    {
+        auto& set = settings.shortcutSets[i];
+        set.trigger = NormalizeTrigger(set.trigger);
+        if (set.uid <= 0 || std::find(seen.begin(), seen.end(), set.uid) != seen.end()) set.uid = ++maxUid;
+        seen.push_back(set.uid);
+    }
+}
+
 inline Profile& ModeMenu(Settings& settings, Int32 mode, Int32 profile)
 {
-    return mode == kObjectMode ? settings.profiles[profile] : settings.modeProfiles[ClampValue(mode, 0, kObjectMode - 1)][profile];
+    EnsureShortcutSets(settings);
+    const Int32 s = ClampValue(profile, 0, static_cast<Int32>(settings.shortcutSets.size()) - 1);
+    const Int32 m = ClampValue(mode, 0, kModeCount - 1);
+    return settings.shortcutSets[s].modes[m];
 }
 inline const Profile& ModeMenu(const Settings& settings, Int32 mode, Int32 profile)
 {
-    return ModeMenu(const_cast<Settings&>(settings), mode, profile);
+    const Int32 s = ClampValue(profile, 0, Max(0, static_cast<Int32>(settings.shortcutSets.size()) - 1));
+    const Int32 m = ClampValue(mode, 0, kModeCount - 1);
+    return settings.shortcutSets[s].modes[m];
 }
 inline Int32 DocumentMode(const BaseDocument* document)
 {
@@ -100,6 +180,34 @@ inline String Text(const Char* zh, const Char* en, Int32 language)
 inline String PluginVersionTitle(Int32 language)
 {
     return Text("C4D 右键滑动菜单 v", "C4D Marking Menu v", language) + String(kPluginVersion) + Text(" · 设置", " · Settings", language);
+}
+inline String TriggerText(const TriggerBinding& trigger, Int32 language)
+{
+    const std::string formatted = FormatTriggerBinding(trigger, Chinese(language));
+    return String(formatted.c_str());
+}
+inline String ShortcutSetName(const ShortcutSet& set, Int32 language, Int32 index = -1)
+{
+    const String trig = TriggerText(set.trigger, language);
+    const String& custom = Chinese(language) ? set.nameZh : set.nameEn;
+    const String& fallback = Chinese(language) ? set.nameEn : set.nameZh;
+    const String label = custom.IsPopulated() ? custom : fallback;
+    String prefix = index >= 0 ? (String::IntToString(index + 1) + String(". ")) : String();
+    if (label.IsPopulated()) return prefix + label + String(" (") + trig + String(")");
+    return prefix + trig;
+}
+inline String ProfileName(const Settings& settings, Int32 index, Int32 language)
+{
+    if (index >= 0 && index < static_cast<Int32>(settings.shortcutSets.size()))
+        return ShortcutSetName(settings.shortcutSets[index], language, index);
+    return TriggerText(DefaultTriggerForIndex(index), language);
+}
+inline String PrimaryPresetName(const PrimaryPreset& preset, Int32 language)
+{
+    const String& primary = Chinese(language) ? preset.label : preset.labelEn;
+    if (primary.IsPopulated()) return primary;
+    const String& fallback = Chinese(language) ? preset.labelEn : preset.label;
+    return fallback.IsPopulated() ? fallback : Text("未命名预设", "Untitled Preset", language);
 }
 inline void DetectHostLanguage()
 {
@@ -161,7 +269,6 @@ inline std::vector<Slot> FieldButtons()
         if (result.size() < kMaxSubmenuButtons) { Slot s; s.action = id; result.push_back(s); }
     };
     for (const auto& p : kFieldPresets) add(p.action);
-    // Include additional registered, visible field objects without hard-coded IDs.
     AutoAlloc<AtomArray> objects;
     if (objects && FilterPluginList(*objects, PLUGINTYPE::OBJECT, true))
         for (Int32 i = 0; i < objects->GetCount(); ++i)
@@ -290,22 +397,11 @@ inline String SlotName(const Slot& slot, Int32 language)
     String name = ActionName(slot.action, language);
     return name.IsPopulated() ? name : Text("无效命令 ID", "Invalid Command ID", language);
 }
-inline String ProfileName(Int32 index, Int32 language)
-{
-    if (index == 1) return Text("Ctrl+右键", "Ctrl+RMB", language);
-    if (index == 2) return Text("Shift+右键", "Shift+RMB", language);
-    return Text("右键", "RMB", language);
-}
 inline String ModeName(Int32 index, Int32 language)
 {
     const Char* zh[] = {"点模式", "边模式", "多边形模式", "对象模式", "所有模式"};
     const Char* en[] = {"Point Mode", "Edge Mode", "Polygon Mode", "Object Mode", "All Modes"};
     return Text(zh[ClampValue(index, 0, kConfigurationModeCount - 1)], en[ClampValue(index, 0, kConfigurationModeCount - 1)], language);
-}
-inline void AddLibraryChoices(GeDialog& dialog, Int32 gadget, const Settings& settings)
-{
-    for (Int32 i = 0; i < static_cast<Int32>(settings.submenuLibrary.size()); ++i)
-        dialog.AddChild(gadget, kLibraryChoice + i, Text("组合：", "Saved: ", settings.language) + SlotName(settings.submenuLibrary[i], settings.language));
 }
 inline Bool ValidSlot(const Slot& s)
 {
@@ -315,9 +411,14 @@ inline Bool ValidSlot(const Slot& s)
             if (IsSubmenu(child.action) || !ValidSlot(child)) return false;
         return true;
     }
-    // Command availability is machine/mode dependent. Preserve foreign plugin
-    // IDs on import; runtime still disables unavailable commands.
     return s.action >= kObject && s.action != kCustom;
+}
+inline Bool ValidProfileSlots(const Profile& p)
+{
+    if (p.extras.size() > kMaxExtraButtons) return false;
+    for (const auto& slot : p.slots) if (!ValidSlot(slot)) return false;
+    for (const auto& slot : p.extras) if (!ValidSlot(slot)) return false;
+    return true;
 }
 inline Bool StoreSubmenu(Settings& settings, Slot menu, const String& zh, const String& en)
 {
@@ -327,6 +428,26 @@ inline Bool StoreSubmenu(Settings& settings, Slot menu, const String& zh, const 
         zh.IsPopulated(), en.IsPopulated());
 }
 inline Bool RemoveSavedSubmenu(std::vector<Slot>& library, Int32 index)
+{
+    if (index < 0 || index >= static_cast<Int32>(library.size())) return false;
+    library.erase(library.begin() + index); return true;
+}
+inline Bool StorePrimaryPreset(std::vector<PrimaryPreset>& library, const Profile& source, const String& zh, const String& en)
+{
+    if (!ValidProfileSlots(source) || zh.GetLength() > 512 || en.GetLength() > 512) return false;
+    PrimaryPreset preset;
+    preset.radialMask = source.radialMask & 0xFF;
+    for (Int32 i = 0; i < 8; ++i) preset.slots[i] = source.slots[i];
+    preset.extras = source.extras;
+    for (auto& extra : preset.extras) extra.uid = 0;
+    return UpsertNamedPreset(library, std::move(preset), zh, en, kMaxPrimaryPresets, zh.IsPopulated(), en.IsPopulated());
+}
+inline Bool RenamePrimaryPreset(std::vector<PrimaryPreset>& library, Int32 index, const String& zh, const String& en)
+{
+    if (zh.GetLength() > 512 || en.GetLength() > 512) return false;
+    return RenameNamedPresetAt(library, index, zh, en, zh.IsPopulated(), en.IsPopulated());
+}
+inline Bool RemovePrimaryPreset(std::vector<PrimaryPreset>& library, Int32 index)
 {
     if (index < 0 || index >= static_cast<Int32>(library.size())) return false;
     library.erase(library.begin() + index); return true;
@@ -358,8 +479,6 @@ inline ButtonStyle DecodeStyle(const BaseContainer& bc)
     s.autoWidth = bc.GetBool(1, true); s.icons = bc.GetBool(2, true); s.profileAccent = bc.GetBool(3, true);
     s.width = ClampValue(bc.GetInt32(4, 120), 44, 480); s.height = ClampValue(bc.GetInt32(5, 32), 24, 96);
     s.fontSize = ClampValue(bc.GetInt32(6, 13), 10, 28); s.iconSize = ClampValue(bc.GetInt32(7, 18), 12, 64);
-    // Older styles used 13px text as the default; preserve that reference so
-    // already-enlarged text also gets proportionally enlarged icons.
     s.iconsFollowFont = bc.GetBool(14, true); s.iconReferenceFont = ClampValue(bc.GetInt32(15, 13), 10, 28);
     s.padding = ClampValue(bc.GetInt32(8, 12), 6, 32); s.corner = ClampValue(bc.GetInt32(9, 7), 0, 48);
     s.background = UiColor(bc.GetVector(10, s.background)); s.foreground = UiColor(bc.GetVector(11, s.foreground));
@@ -385,7 +504,6 @@ inline BaseContainer EncodeSlot(const Slot& slot)
     bc.SetInt32(8, count); bc.SetInt32(10, slot.columns); bc.SetInt32(11, slot.uid);
     for (Int32 i = 0; i < count; ++i)
     {
-        // Only two levels are supported; never persist nested descendants.
         Slot child = slot.children[i]; child.children.clear();
         if (IsSubmenu(child.action)) child.action = 0;
         bc.SetContainer(100 + i, EncodeSlot(child));
@@ -414,6 +532,7 @@ inline BaseContainer EncodeProfile(const Profile& menu)
 {
     BaseContainer profile;
     profile.SetBool(1, menu.enabled);
+    profile.SetInt32(3, menu.radialMask & 0xFF);
     for (Int32 i = 0; i < 8; ++i) profile.SetContainer(100 + i, EncodeSlot(menu.slots[i]));
     profile.SetInt32(2, static_cast<Int32>(menu.extras.size()));
     for (Int32 i = 0; i < static_cast<Int32>(menu.extras.size()); ++i) profile.SetContainer(200 + i, EncodeSlot(menu.extras[i]));
@@ -421,43 +540,109 @@ inline BaseContainer EncodeProfile(const Profile& menu)
 }
 inline void DecodeProfile(const BaseContainer& profile, Int32 schema, Profile& menu)
 {
-    menu.enabled = profile.GetBool(1, true); menu.extras.clear();
+    menu.enabled = profile.GetBool(1, true);
+    menu.radialMask = profile.GetInt32(3, 0xFF) & 0xFF;
+    menu.extras.clear();
     for (Int32 i = 0; i < 8; ++i)
         if (const BaseContainer* slot = profile.GetContainerInstance(100 + i)) menu.slots[i] = DecodeSlot(*slot, schema);
     const Int32 count = schema == 1 ? 0 : ClampValue(profile.GetInt32(2), 0, kMaxExtraButtons);
     for (Int32 i = 0; i < count; ++i)
         if (const BaseContainer* slot = profile.GetContainerInstance(200 + i)) menu.extras.push_back(DecodeSlot(*slot, schema));
 }
-// Assign matching legacy buttons shared identities without matching unrelated
-// items by their current row number. Duplicate occurrences stay distinct.
+inline BaseContainer EncodeShortcutSet(const ShortcutSet& set)
+{
+    BaseContainer bc;
+    bc.SetInt32(1, set.uid);
+    bc.SetString(2, set.nameZh);
+    bc.SetString(3, set.nameEn);
+    const TriggerBinding trig = NormalizeTrigger(set.trigger);
+    bc.SetInt32(4, trig.mouse);
+    bc.SetInt32(5, trig.modifiers);
+    bc.SetInt32(6, trig.holdKeyVk);
+    bc.SetVector(7, UiColor(set.accent));
+    for (Int32 m = 0; m < kModeCount; ++m) bc.SetContainer(100 + m, EncodeProfile(set.modes[m]));
+    return bc;
+}
+inline ShortcutSet DecodeShortcutSet(const BaseContainer& bc, Int32 schema, Int32 index)
+{
+    ShortcutSet set;
+    set.uid = ClampValue(bc.GetInt32(1, index + 1), 1, 1000000000);
+    set.nameZh = bc.GetString(2);
+    set.nameEn = bc.GetString(3);
+    TriggerBinding trig;
+    trig.mouse = bc.GetInt32(4, DefaultTriggerForIndex(index).mouse);
+    trig.modifiers = bc.GetInt32(5, DefaultTriggerForIndex(index).modifiers);
+    trig.holdKeyVk = bc.GetInt32(6, DefaultTriggerForIndex(index).holdKeyVk);
+    set.trigger = NormalizeTrigger(trig);
+    set.accent = UiColor(bc.GetVector(7, DefaultSetAccent(index)));
+    for (Int32 m = 0; m < kModeCount; ++m)
+        if (const BaseContainer* profile = bc.GetContainerInstance(100 + m)) DecodeProfile(*profile, schema, set.modes[m]);
+    return set;
+}
+inline BaseContainer EncodePrimaryPreset(const PrimaryPreset& preset)
+{
+    BaseContainer bc;
+    bc.SetString(1, preset.label);
+    bc.SetString(2, preset.labelEn);
+    Profile profile;
+    profile.enabled = true;
+    profile.radialMask = preset.radialMask & 0xFF;
+    for (Int32 i = 0; i < 8; ++i) profile.slots[i] = preset.slots[i];
+    profile.extras = preset.extras;
+    for (auto& extra : profile.extras) extra.uid = 0;
+    bc.SetContainer(10, EncodeProfile(profile));
+    return bc;
+}
+inline PrimaryPreset DecodePrimaryPreset(const BaseContainer& bc, Int32 schema)
+{
+    PrimaryPreset preset;
+    preset.label = bc.GetString(1);
+    preset.labelEn = bc.GetString(2);
+    if (const BaseContainer* p = bc.GetContainerInstance(10))
+    {
+        Profile decoded;
+        DecodeProfile(*p, schema, decoded);
+        preset.radialMask = decoded.radialMask & 0xFF;
+        for (Int32 i = 0; i < 8; ++i) preset.slots[i] = decoded.slots[i];
+        preset.extras = std::move(decoded.extras);
+        for (auto& extra : preset.extras) extra.uid = 0;
+    }
+    return preset;
+}
+
 inline void NormalizeButtonIds(Settings& settings)
 {
+    EnsureShortcutSets(settings);
     Int32 next = 0;
-    for (Int32 m = 0; m < kModeCount; ++m) for (Int32 p = 0; p < 3; ++p)
-        for (const auto& item : ModeMenu(settings, m, p).extras) next = Max(next, item.uid);
-    for (Int32 p = 0; p < 3; ++p) for (Int32 m = 0; m < kModeCount; ++m)
-    {
-        auto& items = ModeMenu(settings, m, p).extras; std::vector<Int32> used;
-        for (auto& item : items)
+    for (const auto& set : settings.shortcutSets)
+        for (Int32 m = 0; m < kModeCount; ++m)
+            for (const auto& item : set.modes[m].extras) next = Max(next, item.uid);
+
+    for (auto& set : settings.shortcutSets)
+        for (Int32 m = 0; m < kModeCount; ++m)
         {
-            if (std::find(used.begin(), used.end(), item.uid) != used.end()) item.uid = 0;
-            if (!item.uid)
+            auto& items = set.modes[m].extras; std::vector<Int32> used;
+            for (auto& item : items)
             {
-                Slot comparable = item; comparable.uid = 0;
-                const BaseContainer value = EncodeSlot(comparable);
-                for (Int32 other = 0; other < m && !item.uid; ++other)
-                    for (const auto& candidate : ModeMenu(settings, other, p).extras)
-                    {
-                        if (std::find(used.begin(), used.end(), candidate.uid) != used.end()) continue;
-                        Slot copy = candidate; copy.uid = 0;
-                        if (value == EncodeSlot(copy)) { item.uid = candidate.uid; break; }
-                    }
-                if (!item.uid) item.uid = ++next;
+                if (std::find(used.begin(), used.end(), item.uid) != used.end()) item.uid = 0;
+                if (!item.uid)
+                {
+                    Slot comparable = item; comparable.uid = 0;
+                    const BaseContainer value = EncodeSlot(comparable);
+                    for (Int32 other = 0; other < m && !item.uid; ++other)
+                        for (const auto& candidate : set.modes[other].extras)
+                        {
+                            if (std::find(used.begin(), used.end(), candidate.uid) != used.end()) continue;
+                            Slot copy = candidate; copy.uid = 0;
+                            if (value == EncodeSlot(copy)) { item.uid = candidate.uid; break; }
+                        }
+                    if (!item.uid) item.uid = ++next;
+                }
+                used.push_back(item.uid);
             }
-            used.push_back(item.uid);
         }
-    }
 }
+
 inline void ReadConfiguration(const BaseContainer& bc, Settings& s)
 {
     const Int32 schema = bc.GetInt32(1);
@@ -466,43 +651,82 @@ inline void ReadConfiguration(const BaseContainer& bc, Settings& s)
     s.delay = ClampValue(bc.GetInt32(6, 140), 0, 600);
     s.language = ClampValue(bc.GetInt32(7), 0, 2); s.transparency = ClampValue(bc.GetInt32(8, 20), 0, 100);
     if (schema >= 3) if (const BaseContainer* style = bc.GetContainerInstance(9)) s.style = DecodeStyle(*style);
-    const Bool banks = (schema >= 7 && schema <= 9) || schema >= 11;
-    if (banks)
+
+    if (schema >= 12)
     {
-        for (Int32 m = 0; m < kModeCount; ++m)
-            if (const BaseContainer* bank = bc.GetContainerInstance(100 + m)) for (Int32 p = 0; p < 3; ++p)
-                if (const BaseContainer* profile = bank->GetContainerInstance(100 + p)) DecodeProfile(*profile, schema, ModeMenu(s, m, p));
+        s.shortcutSets.clear();
+        const Int32 setCount = ClampValue(bc.GetInt32(21), 1, kMaxShortcutSets);
+        for (Int32 i = 0; i < setCount; ++i)
+            if (const BaseContainer* setBc = bc.GetContainerInstance(1000 + i))
+                s.shortcutSets.push_back(DecodeShortcutSet(*setBc, schema, i));
+        EnsureShortcutSets(s);
     }
     else
     {
+        s.shortcutSets.resize(3);
         for (Int32 p = 0; p < 3; ++p)
-            if (const BaseContainer* profile = bc.GetContainerInstance(100 + p)) DecodeProfile(*profile, schema, s.profiles[p]);
-        for (Int32 m = 0; m < kObjectMode; ++m) for (Int32 p = 0; p < 3; ++p) ModeMenu(s, m, p) = s.profiles[p];
+        {
+            s.shortcutSets[p].uid = p + 1;
+            s.shortcutSets[p].nameZh = String();
+            s.shortcutSets[p].nameEn = String();
+            s.shortcutSets[p].trigger = DefaultTriggerForIndex(p);
+            s.shortcutSets[p].accent = DefaultSetAccent(p);
+        }
+        const Bool banks = (schema >= 7 && schema <= 9) || schema == 11;
+        if (banks)
+        {
+            for (Int32 m = 0; m < kModeCount; ++m)
+                if (const BaseContainer* bank = bc.GetContainerInstance(100 + m)) for (Int32 p = 0; p < 3; ++p)
+                    if (const BaseContainer* profile = bank->GetContainerInstance(100 + p)) DecodeProfile(*profile, schema, s.shortcutSets[p].modes[m]);
+        }
+        else
+        {
+            for (Int32 p = 0; p < 3; ++p)
+                if (const BaseContainer* profile = bc.GetContainerInstance(100 + p))
+                {
+                    DecodeProfile(*profile, schema, s.shortcutSets[p].modes[kObjectMode]);
+                    for (Int32 m = 0; m < kObjectMode; ++m) s.shortcutSets[p].modes[m] = s.shortcutSets[p].modes[kObjectMode];
+                }
+        }
     }
+
     NormalizeButtonIds(s);
     s.submenuLibrary.clear();
     if (schema >= 7) for (Int32 i = 0; i < ClampValue(bc.GetInt32(20), 0, kMaxLibraryMenus); ++i)
         if (const BaseContainer* saved = bc.GetContainerInstance(500 + i))
         { Slot menu = DecodeSlot(*saved, schema); if (IsSubmenu(menu.action)) s.submenuLibrary.push_back(menu); }
+
+    s.primaryLibrary.clear();
+    if (schema >= 12) for (Int32 i = 0; i < ClampValue(bc.GetInt32(22), 0, kMaxPrimaryPresets); ++i)
+        if (const BaseContainer* saved = bc.GetContainerInstance(2000 + i))
+            s.primaryLibrary.push_back(DecodePrimaryPreset(*saved, schema));
 }
 inline void Defaults(Settings& s)
 {
     if (g_factoryDefaults) { s = *g_factoryDefaults; return; }
     s = Settings(); ReadConfiguration(BuiltInConfiguration(), s);
 }
-inline void Encode(const Settings& s, BaseContainer& bc)
+inline void Encode(const Settings& raw, BaseContainer& bc)
 {
+    bc.FlushAll();
+    Settings s = raw;
+    EnsureShortcutSets(s);
     bc.SetInt32(1, kSchema); bc.SetBool(2, s.enabled); bc.SetBool(3, s.keepClick);
     bc.SetInt32(4, s.deadZone); bc.SetInt32(5, s.radius); bc.SetInt32(6, s.delay);
     bc.SetInt32(7, s.language); bc.SetInt32(8, s.transparency);
     bc.SetContainer(9, EncodeStyle(s.style));
-    for (Int32 m = 0; m < kModeCount; ++m)
-    {
-        BaseContainer bank; for (Int32 p = 0; p < 3; ++p) bank.SetContainer(100 + p, EncodeProfile(ModeMenu(s, m, p)));
-        bc.SetContainer(100 + m, bank);
-    }
-    bc.SetInt32(20, static_cast<Int32>(s.submenuLibrary.size()));
-    for (Int32 i = 0; i < static_cast<Int32>(s.submenuLibrary.size()); ++i) bc.SetContainer(500 + i, EncodeSlot(s.submenuLibrary[i]));
+
+    const Int32 setCount = Min(static_cast<Int32>(s.shortcutSets.size()), kMaxShortcutSets);
+    bc.SetInt32(21, setCount);
+    for (Int32 i = 0; i < setCount; ++i) bc.SetContainer(1000 + i, EncodeShortcutSet(s.shortcutSets[i]));
+
+    const Int32 subCount = Min(static_cast<Int32>(s.submenuLibrary.size()), kMaxLibraryMenus);
+    bc.SetInt32(20, subCount);
+    for (Int32 i = 0; i < subCount; ++i) bc.SetContainer(500 + i, EncodeSlot(s.submenuLibrary[i]));
+
+    const Int32 priCount = Min(static_cast<Int32>(s.primaryLibrary.size()), kMaxPrimaryPresets);
+    bc.SetInt32(22, priCount);
+    for (Int32 i = 0; i < priCount; ++i) bc.SetContainer(2000 + i, EncodePrimaryPreset(s.primaryLibrary[i]));
 }
 inline void Decode(const BaseContainer& bc, Settings& s)
 {
@@ -515,7 +739,6 @@ inline Bool SaveSettings(const Settings& s)
 {
     BaseContainer bc; Encode(s, bc);
     if (!SetWorldPluginData(kSettingsId, bc, false)) return false;
-    // Flush preferences to disk immediately so a subsequent C4D crash never loses saved menus.
     SaveWorldPreferences();
     ++g_settingsRevision;
     return true;
@@ -526,20 +749,6 @@ inline Bool SaveLibraryEntry(std::vector<Slot>& library, Int32 index, Slot menu)
         menu.label.GetLength() > 512 || menu.labelEn.GetLength() > 512) return false;
     return UpdateLibraryPresetAt(library, index, std::move(menu), kSubmenu, kMaxLibraryMenus,
         menu.label.IsPopulated(), menu.labelEn.IsPopulated());
-}
-inline Int32 MissingCommandCount(const Settings& settings)
-{
-    std::vector<Int32> ids;
-    const auto add = [&](const Slot& slot)
-    {
-        if (slot.action > 0 && !GetCommandName(slot.action).IsPopulated() && std::find(ids.begin(), ids.end(), slot.action) == ids.end()) ids.push_back(slot.action);
-        for (const auto& child : slot.children)
-            if (child.action > 0 && !GetCommandName(child.action).IsPopulated() && std::find(ids.begin(), ids.end(), child.action) == ids.end()) ids.push_back(child.action);
-    };
-    for (Int32 m = 0; m < kModeCount; ++m) for (Int32 p = 0; p < 3; ++p)
-    { const auto& profile = ModeMenu(settings, m, p); for (const auto& slot : profile.slots) add(slot); for (const auto& slot : profile.extras) add(slot); }
-    for (const auto& menu : settings.submenuLibrary) add(menu);
-    return static_cast<Int32>(ids.size());
 }
 }
 #endif

@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#ifndef MARKING_TRIGGER_DIALOG_H
+#define MARKING_TRIGGER_DIALOG_H
+#include "settings_model.h"
+#include "async_dialog.h"
+#include "modern_ui.h"
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+namespace marking
+{
+class TriggerDialog : public AsyncDialog
+{
+    enum
+    {
+        TD_FRAME = 10, TD_HEADER, TD_BODY, TD_CARD_NAME, TD_CARD_TRIG, TD_MOD_ROW, TD_KEY_ROW, TD_FOOTER,
+        TD_NAME_ZH = 20, TD_NAME_EN,
+        TD_MOUSE, TD_CTRL, TD_SHIFT, TD_ALT,
+        TD_HOLDKEY, TD_CAPTURE, TD_ACCENT
+    };
+
+    String _nameZh, _nameEn;
+    TriggerBinding _trigger;
+    Vector _accent;
+    std::vector<TriggerBinding> _others;
+    Int32 _language = 0;
+    Bool _creating = false;
+    Bool _capturing = false;
+
+    ui::DialogHeaderArea _header;
+    ui::ActionStripArea _captureStrip;
+    ui::DialogFooterArea _footer;
+
+    String T(const Char* zh, const Char* en) const { return Text(zh, en, _language); }
+
+    void ReadFields()
+    {
+        GetString(TD_NAME_ZH, _nameZh);
+        GetString(TD_NAME_EN, _nameEn);
+        Int32 mouse = kMouseRight; GetInt32(TD_MOUSE, mouse);
+        Bool ctrl = false, shift = false, alt = false;
+        GetBool(TD_CTRL, ctrl); GetBool(TD_SHIFT, shift); GetBool(TD_ALT, alt);
+        Int32 vk = 0; GetInt32(TD_HOLDKEY, vk);
+        _trigger = NormalizeTrigger({mouse, (ctrl ? kModCtrl : 0) | (shift ? kModShift : 0) | (alt ? kModAlt : 0), vk});
+        Float brightness = 1.0;
+        GetColorField(TD_ACCENT, _accent, brightness);
+        _accent = UiColor(_accent * brightness);
+    }
+
+    Bool HasDuplicateTrigger() const
+    {
+        return std::find(_others.begin(), _others.end(), _trigger) != _others.end();
+    }
+
+    void UpdateSummary()
+    {
+        ReadFields();
+        const String title = _creating ? T("新增快捷键组合", "Add Shortcut Set") : T("修改快捷键组合", "Edit Shortcut Trigger");
+        const String trig = TriggerText(_trigger, _language);
+        _header.Sync(title, T("支持自定义按住键、修饰键与鼠标侧键（X1 / X2）", "Supports custom hold keys, modifiers, and side mouse buttons (X1 / X2)"), trig);
+        _header.Redraw();
+
+        const Bool duplicate = HasDuplicateTrigger();
+        String status;
+        if (_capturing)
+        {
+            status = T("请直接按下目标键盘键…（Esc 取消，Backspace 清除）", "Press any target key… (Esc cancels, Backspace clears)");
+        }
+        else if (duplicate)
+        {
+            status = T("错误：已有另一组快捷键使用了完全相同的触发方式。", "Error: Another shortcut set already uses this exact trigger.");
+        }
+        else if (_trigger.mouse == kMouseRight && (_trigger.modifiers & kModAlt) && _trigger.holdKeyVk == 0)
+        {
+            status = T("提示：Alt+右键 默认为视图缩放，建议改用字母键+右键（如 X+右键）。", "Note: Alt+RMB zooms the viewport. Prefer X+RMB or a side mouse button.");
+        }
+        else if (IsPlainRightClick(_trigger))
+        {
+            status = T("提示：纯右键会接管 C4D 滑动加选；改用 X+右键 或侧键可保留原生滑动加选。", "Tip: Plain RMB overrides drag-select. Use X+RMB or side button to keep it.");
+        }
+        else
+        {
+            status = T("建议选用未占用按键（如 X、Z、~ 或侧键），避免与原生操作冲突。", "Tip: Pick an unbound key (X, Z, ~, or X1/X2) for conflict-free triggering.");
+        }
+
+        _captureStrip.Sync({
+            {TD_CAPTURE, _capturing ? T("等待按键… (Esc 取消)", "Listening… (Esc)") : T("按键捕获…", "Capture Key…"), _capturing, true, false}
+        }, _capturing ? T("按 Backspace 可清除按住键", "Press Backspace to clear hold key") : T("点击后直接按键盘录入按住键", "Click and press a key to bind"), ui::kCard);
+        _captureStrip.Redraw();
+
+        _footer.Sync(status, {
+            {IDC_CANCEL, T("取消", "Cancel"), false, true, 88},
+            {IDC_OK, T("确定", "OK"), true, !duplicate && !_capturing, 96}
+        }, duplicate || _capturing, duplicate || _capturing);
+        _footer.Redraw();
+    }
+
+    void StopCapture()
+    {
+        _capturing = false;
+        SetTimer(120);
+        UpdateSummary();
+    }
+
+    void ToggleCapture()
+    {
+        if (_capturing) StopCapture();
+        else
+        {
+            _capturing = true;
+            SetTimer(30);
+            UpdateSummary();
+        }
+    }
+
+    void Confirm()
+    {
+        if (_capturing) StopCapture();
+        ReadFields();
+        if (!HasDuplicateTrigger()) Finish(true);
+    }
+
+public:
+    TriggerDialog(const ShortcutSet& source, const std::vector<TriggerBinding>& otherTriggers, Int32 language, Bool creating)
+        : _nameZh(source.nameZh), _nameEn(source.nameEn), _trigger(NormalizeTrigger(source.trigger)),
+          _accent(UiColor(source.accent)), _others(otherTriggers), _language(language), _creating(creating)
+    {
+        DialogLanguage(language);
+        _captureStrip.SetClickHandler([this](Int32 action, Int32)
+        {
+            if (action == TD_CAPTURE) ToggleCapture();
+        });
+        _footer.SetClickHandler([this](Int32 action, Int32)
+        {
+            if (action == IDC_OK) Confirm();
+            else if (action == IDC_CANCEL) { if (_capturing) StopCapture(); Finish(false); }
+        });
+    }
+
+    const String& NameZh() const { return _nameZh; }
+    const String& NameEn() const { return _nameEn; }
+    const TriggerBinding& Trigger() const { return _trigger; }
+    const Vector& Accent() const { return _accent; }
+
+    Bool CreateLayout() override
+    {
+        const String title = _creating ? T("新增快捷键组合", "Add Shortcut Set") : T("修改快捷键组合", "Edit Shortcut Trigger");
+        SetTitle(title);
+
+        GroupBegin(TD_FRAME, BFH_SCALEFIT | BFV_SCALEFIT, 1, 0, String(), 0);
+        GroupBorderSpace(0, 0, 0, 0); GroupSpace(0, 0);
+        SetDefaultColor(TD_FRAME, COLOR_BG, ui::kCanvas);
+
+        _header.Sync(title, T("支持自定义按住键、修饰键与鼠标侧键（X1 / X2）", "Supports custom hold keys, modifiers, and side mouse buttons (X1 / X2)"), TriggerText(_trigger, _language));
+        AddUserArea(TD_HEADER, BFH_SCALEFIT | BFV_TOP, 0, SizePix(54));
+        AttachUserArea(_header, TD_HEADER);
+
+        GroupBegin(TD_BODY, BFH_SCALEFIT | BFV_SCALEFIT, 1, 0, String(), 0);
+        GroupBorderSpace(16, 14, 16, 14); GroupSpace(0, 12);
+        SetDefaultColor(TD_BODY, COLOR_BG, ui::kCanvas);
+
+        GroupBegin(TD_CARD_NAME, BFH_SCALEFIT | BFV_TOP, 2, 0, String(), ui::RoundedGroupFlag());
+        GroupBorderSpace(14, 12, 14, 12); GroupSpace(12, 8);
+        ui::StyleDarkCard(*this, TD_CARD_NAME, ui::kCard);
+        AddStaticText(0, BFH_LEFT | BFV_CENTER, 0, 0, T("中文名称（留空自动）", "Chinese Name (Auto)"), 0);
+        AddEditText(TD_NAME_ZH, BFH_SCALEFIT, 220);
+        AddStaticText(0, BFH_LEFT | BFV_CENTER, 0, 0, T("英文名称（留空自动）", "English Name (Auto)"), 0);
+        AddEditText(TD_NAME_EN, BFH_SCALEFIT, 220);
+        AddStaticText(0, BFH_LEFT | BFV_CENTER, 0, 0, T("右键菜单高亮主题色", "Menu Accent Color"), 0);
+        const Int32 colorFlags = DR_COLORFIELD_NO_BRIGHTNESS
+#if API_VERSION >= 2024900
+            | DR_COLORFIELD_AS_UI_COLOR
+#endif
+            ;
+        AddColorField(TD_ACCENT, BFH_LEFT, 180, 18, colorFlags);
+        GroupEnd();
+
+        GroupBegin(TD_CARD_TRIG, BFH_SCALEFIT | BFV_TOP, 2, 0, String(), ui::RoundedGroupFlag());
+        GroupBorderSpace(14, 12, 14, 12); GroupSpace(12, 8);
+        ui::StyleDarkCard(*this, TD_CARD_TRIG, ui::kCard);
+
+        AddStaticText(0, BFH_LEFT | BFV_CENTER, 0, 0, T("触发鼠标键", "Mouse Button"), 0);
+        AddComboBox(TD_MOUSE, BFH_SCALEFIT, 240);
+        AddChild(TD_MOUSE, kMouseRight, T("右键 (RMB)", "Right Mouse Button (RMB)"));
+        AddChild(TD_MOUSE, kMouseMiddle, T("中键 (MMB)", "Middle Mouse Button (MMB)"));
+        AddChild(TD_MOUSE, kMouseX1, T("鼠标侧键 1 · 后退 (X1)", "Mouse Side Button 1 (X1)"));
+        AddChild(TD_MOUSE, kMouseX2, T("鼠标侧键 2 · 前进 (X2)", "Mouse Side Button 2 (X2)"));
+
+        AddStaticText(0, BFH_LEFT | BFV_CENTER, 0, 0, T("修饰键", "Modifiers"), 0);
+        GroupBegin(TD_MOD_ROW, BFH_LEFT | BFV_CENTER, 3, 1, String(), 0); GroupSpace(16, 0);
+        SetDefaultColor(TD_MOD_ROW, COLOR_BG, ui::kCard);
+        AddCheckbox(TD_CTRL, BFH_LEFT, 0, 0, "Ctrl"_s);
+        AddCheckbox(TD_SHIFT, BFH_LEFT, 0, 0, "Shift"_s);
+        AddCheckbox(TD_ALT, BFH_LEFT, 0, 0, "Alt"_s);
+        GroupEnd();
+
+        AddStaticText(0, BFH_LEFT | BFV_CENTER, 0, 0, T("按住键盘键", "Hold Keyboard Key"), 0);
+        AddComboBox(TD_HOLDKEY, BFH_SCALEFIT, 240);
+        for (const auto& choice : kHoldKeyChoices)
+            AddChild(TD_HOLDKEY, choice.vk, choice.vk == 0 ? T("无（不要求按住字母键）", "None") : String(choice.label));
+
+        AddStaticText(0, BFH_LEFT | BFV_CENTER, 0, 0, T("快捷录入", "Quick Capture"), 0);
+        AddUserArea(TD_KEY_ROW, BFH_SCALEFIT | BFV_CENTER, 0, SizePix(34));
+        AttachUserArea(_captureStrip, TD_KEY_ROW);
+        GroupEnd();
+
+        GroupEnd(); // TD_BODY
+
+        AddUserArea(TD_FOOTER, BFH_SCALEFIT | BFV_BOTTOM, 0, SizePix(46));
+        AttachUserArea(_footer, TD_FOOTER);
+
+        GroupEnd();
+        return true;
+    }
+
+    Bool InitValues() override
+    {
+        SetString(TD_NAME_ZH, _nameZh);
+        SetString(TD_NAME_EN, _nameEn);
+        SetInt32(TD_MOUSE, _trigger.mouse);
+        SetBool(TD_CTRL, (_trigger.modifiers & kModCtrl) != 0);
+        SetBool(TD_SHIFT, (_trigger.modifiers & kModShift) != 0);
+        SetBool(TD_ALT, (_trigger.modifiers & kModAlt) != 0);
+        SetInt32(TD_HOLDKEY, _trigger.holdKeyVk);
+        SetColorField(TD_ACCENT, _accent, 1, 1, DR_COLORFIELD_NO_BRIGHTNESS);
+        SetTimer(120);
+        UpdateSummary();
+        return true;
+    }
+
+    void Timer(const BaseContainer&) override
+    {
+        _captureStrip.ClearStaleHover();
+        _footer.ClearStaleHover();
+        if (!_capturing) return;
+#if defined(_WIN32)
+        if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0)
+        {
+            StopCapture();
+            return;
+        }
+        if ((GetAsyncKeyState(VK_BACK) & 0x8000) != 0 || (GetAsyncKeyState(VK_DELETE) & 0x8000) != 0)
+        {
+            SetInt32(TD_HOLDKEY, 0);
+            StopCapture();
+            return;
+        }
+        for (const auto& choice : kHoldKeyChoices)
+        {
+            if (choice.vk == 0) continue;
+            if ((GetAsyncKeyState(choice.vk) & 0x8000) != 0)
+            {
+                SetInt32(TD_HOLDKEY, choice.vk);
+                StopCapture();
+                return;
+            }
+        }
+#endif
+    }
+
+    Bool Command(Int32 id, const BaseContainer&) override
+    {
+        if (id == IDC_CANCEL)
+        {
+            if (_capturing) StopCapture();
+            Finish(false);
+        }
+        else if (id == IDC_OK) Confirm();
+        else if (id == TD_MOUSE || id == TD_CTRL || id == TD_SHIFT || id == TD_ALT || id == TD_HOLDKEY || id == TD_ACCENT)
+        {
+            UpdateSummary();
+        }
+        return true;
+    }
+};
+}
+#endif

@@ -27,6 +27,11 @@ Bool g_previewActive = false;
 UInt32 g_previewEnd = 0;
 BaseDocument* g_previewDocument = nullptr;
 
+inline bool IsVirtualKeyDown(int vk)
+{
+    return vk > 0 && (GetAsyncKeyState(vk) & 0x8000) != 0;
+}
+
 void InputResult(const Char* zh, const Char* en)
 {
     if (g_inputStatus) { g_inputStatus->resultZh = String(zh); g_inputStatus->resultEn = String(en); }
@@ -60,6 +65,7 @@ class MenuSession
     BaseDraw* _view = nullptr;
     Float _cx = 0, _cy = 0, _dx = 0, _dy = 0;
     Int32 _radius = 100, _deadZone = 24, _profile = 0;
+    Vector _accent = Vector(0.20, 0.55, 0.85);
     double _dpiScale = 1.0;
     Settings _settings;
     MenuSelection _hit;
@@ -110,11 +116,8 @@ class MenuSession
         return (_hit.child >= 0 && _hit.child < static_cast<Int32>(_childAvailable.size()) && !_childAvailable[_hit.child]) ||
             (_hit.root >= 0 && _hit.root < static_cast<Int32>(_available.size()) && !_available[_hit.root]);
     }
-    Vector Accent() const
-    {
-        return _profile == 1 ? Vector(0.82, 0.45, 0.17) :
-            (_profile == 2 ? Vector(0.25, 0.67, 0.43) : Vector(0.20, 0.55, 0.85));
-    }
+    Vector Accent() const { return _accent; }
+
     void PaintOverlay()
     {
         if (!_visible) { _overlay.Hide(); return; }
@@ -123,9 +126,11 @@ class MenuSession
         if (!_overlay.Begin(allBounds, _placement)) { _displayFailed = true; return; }
         for (Int32 i = 0; i < static_cast<Int32>(_tiles.size()); ++i)
         {
+            if (i < static_cast<Int32>(_targets.size()) && !_targets[i].visible) continue;
             const auto& rect = _targets[i].rect;
             const Bool selected = (i == _hit.root || i == _hit.open) && _available[i];
-            _overlay.Tile(_tiles[i][selected ? 1 : 0], rect.x + rect.width / 2, rect.y + rect.height / 2);
+            if (BaseBitmap* bmp = _tiles[i][selected ? 1 : 0])
+                _overlay.Tile(bmp, rect.x + rect.width / 2, rect.y + rect.height / 2);
         }
         _overlay.Tile(_center[_hit.root < 0 ? 1 : 0], 0, 0);
         _overlay.Tile(_footer[Unavailable() ? 1 : 0], 0, _footerY);
@@ -173,25 +178,32 @@ class MenuSession
     {
         ClearPopup();
         _hit = MenuSelection();
-        const Settings scaled = ScaleSettingsForDpi(logicalSettings, _dpiScale);
-        const Profile& menu = ModeMenu(scaled, mode, profile);
+        Settings scaled = ScaleSettingsForDpi(logicalSettings, _dpiScale);
+        EnsureShortcutSets(scaled);
+        const Int32 clampedProfile = ClampValue(profile, 0, static_cast<Int32>(scaled.shortcutSets.size()) - 1);
+        const Profile& menu = ModeMenu(scaled, mode, clampedProfile);
+        const Vector setAccent = UiColor(scaled.shortcutSets[clampedProfile].accent);
+
         std::vector<Slot> nextSlots(menu.slots, menu.slots + 8);
         nextSlots.insert(nextSlots.end(), menu.extras.begin(), menu.extras.end());
         std::vector<Bool> nextAvailable = ComputeAvailability(nextSlots);
+        const Int32 radialMask = menu.radialMask & 0xFF;
+        for (Int32 r = 0; r < 8; ++r)
+            if ((radialMask & (1 << r)) == 0) nextAvailable[r] = false;
 
-        RootCacheKey key{revision, mode, profile, static_cast<Int32>(std::lround(_dpiScale * 100.0)),
+        RootCacheKey key{revision, mode, clampedProfile, static_cast<Int32>(std::lround(_dpiScale * 100.0)),
             static_cast<Int32>(std::lround(_work.width)), static_cast<Int32>(std::lround(_work.height)),
             g_hostChinese, nextAvailable};
 
         if (!_preview && revision != 0 && key == _cachedRootKey && !_tiles.empty())
         {
-            _profile = profile; _deadZone = scaled.deadZone; _settings = scaled;
+            _profile = clampedProfile; _accent = setAccent; _deadZone = scaled.deadZone; _settings = scaled;
             _placement = PlaceOnScreen(_originX, _originY, _fullBounds, _work, ScaleByDpi(8, _dpiScale, 8));
             return;
         }
 
         ClearAllTiles();
-        _profile = profile; _deadZone = scaled.deadZone; _settings = scaled;
+        _profile = clampedProfile; _accent = setAccent; _deadZone = scaled.deadZone; _settings = scaled;
         _slots = std::move(nextSlots); _available = std::move(nextAvailable);
         _tiles.resize(_slots.size());
 
@@ -204,6 +216,8 @@ class MenuSession
         Int32 maxWidth = ScaleByDpi(44, _dpiScale, 44), maxHeight = ScaleByDpi(24, _dpiScale, 24);
         for (Int32 i = 0; i < static_cast<Int32>(_slots.size()); ++i)
         {
+            const Bool visible = i >= 8 || ((radialMask & (1 << i)) != 0);
+            if (!visible) continue;
             const Slot& slot = _slots[i];
             const Bool available = _available[i];
             const String name = SlotName(slot, _settings.language) + (IsSubmenu(slot.action) ? String("  ▸") : String());
@@ -220,22 +234,27 @@ class MenuSession
         const Int32 tileGap = ScaleByDpi(kTileGap, _dpiScale, kTileGap);
         const Int32 listGap = ScaleByDpi(kListGap, _dpiScale, kListGap);
         _radius = MenuRadius(_settings.radius, _deadZone, maxWidth, maxHeight);
-        const Float listTop = _radius + maxHeight / 2 + tileGap;
+        const Bool hasLowerRadial = (radialMask & ((1 << 3) | (1 << 4) | (1 << 5))) != 0;
+        const Float listTop = radialMask == 0 ? static_cast<Float>(_deadZone + tileGap) :
+            (hasLowerRadial ? (_radius + maxHeight / 2 + tileGap) : static_cast<Float>(_deadZone + tileGap));
         std::vector<MenuOffset> lowerSizes(sizes.begin() + 8, sizes.end());
         const Int32 footerHeight = ScaleByDpi(28, _dpiScale, 28);
-        // Leave space for the radial controls above and the hint below.
         _extras = LowerButtonsOnScreen(lowerSizes, listTop,
             _work.height - ScaleByDpi(16, _dpiScale, 16) - (_radius + maxHeight / 2) - listTop - ScaleByDpi(44, _dpiScale, 44), listGap);
         double minX = 0, minY = 0, maxX = 0, maxY = 0;
         for (Int32 i = 0; i < static_cast<Int32>(_slots.size()); ++i)
         {
+            const Bool visible = i >= 8 || ((radialMask & (1 << i)) != 0);
             const Int32 w = _tiles[i][0] ? _tiles[i][0]->GetBw() : maxWidth;
             const Int32 h = _tiles[i][0] ? _tiles[i][0]->GetBh() : maxHeight;
             const MenuOffset pos = MenuPosition(i < 8 ? i : 4, _radius);
             const ButtonRect rect = i < 8 ? ButtonRect{pos.x - w / 2.0, pos.y - h / 2.0, static_cast<double>(w), static_cast<double>(h)} : _extras[i - 8];
-            _targets.push_back({rect, static_cast<bool>(IsSubmenu(_slots[i].action))});
-            minX = std::min(minX, rect.x); minY = std::min(minY, rect.y);
-            maxX = std::max(maxX, rect.x + rect.width); maxY = std::max(maxY, rect.y + rect.height);
+            _targets.push_back({rect, static_cast<bool>(IsSubmenu(_slots[i].action)), static_cast<bool>(visible)});
+            if (visible)
+            {
+                minX = std::min(minX, rect.x); minY = std::min(minY, rect.y);
+                maxX = std::max(maxX, rect.x + rect.width); maxY = std::max(maxY, rect.y + rect.height);
+            }
         }
         _rootBounds = {minX, minY, maxX - minX, maxY - minY};
         AutoAlloc<BaseBitmap> cancelIcon; cancelIcon.Assign(_settings.style.icons ? NativeIcon(RESOURCEIMAGE_CLOSERRELEASED) : nullptr);
@@ -324,8 +343,6 @@ class MenuSession
             }
             else ClearPopup();
         }
-        // A palette may have to overlap its parent on a small screen. Merely
-        // revealing a child under a stationary pointer must not execute it.
         if (_popupNeedsMotion)
         {
             if (CrossedThreshold(x - _popupOriginX, y - _popupOriginY, ScaleByDpi(4, _dpiScale, 4))) _popupNeedsMotion = false;
@@ -381,39 +398,62 @@ public:
         _view = nullptr;
     }
 
-    Bool IsPreviewActive() const { return _preview; }
-
     Bool OnMouseInput(BaseSceneHook*, BaseDocument* doc, BaseDraw* bd, EditorWindow* win, const BaseContainer& msg)
     {
         const Int32 channel = msg.GetInt32(BFM_INPUT_CHANNEL);
-        if (_preview && (channel == BFM_INPUT_MOUSELEFT || channel == BFM_INPUT_MOUSERIGHT || channel == BFM_INPUT_MOUSEMIDDLE)) StopPreview();
-        if (channel != BFM_INPUT_MOUSERIGHT) return false;
+        if (_preview && (channel == BFM_INPUT_MOUSELEFT || channel == BFM_INPUT_MOUSERIGHT ||
+            channel == BFM_INPUT_MOUSEMIDDLE || channel == BFM_INPUT_MOUSEX1 || channel == BFM_INPUT_MOUSEX2))
+            StopPreview();
+
+        int activeMouse = -1;
+        Int32 dragKey = KEY_MRIGHT;
+        switch (channel)
+        {
+            case BFM_INPUT_MOUSERIGHT: activeMouse = kMouseRight; dragKey = KEY_MRIGHT; break;
+            case BFM_INPUT_MOUSEMIDDLE: activeMouse = kMouseMiddle; dragKey = KEY_MMIDDLE; break;
+            case BFM_INPUT_MOUSEX1: activeMouse = kMouseX1; dragKey = KEY_MX1; break;
+            case BFM_INPUT_MOUSEX2: activeMouse = kMouseX2; dragKey = KEY_MX2; break;
+            default: return false;
+        }
         if (g_inputStatus) ++g_inputStatus->rightClicks;
         if (!g_settings || !g_settings->enabled || !doc || !bd || !win || !g_inputStatus)
         { InputResult("菜单未启用", "Menu disabled"); return false; }
-        Int32 qualifiers = msg.GetInt32(BFM_INPUT_QUALIFIER); BaseContainer keyboard;
+
+        Int32 qualifiers = msg.GetInt32(BFM_INPUT_QUALIFIER);
+        BaseContainer keyboard;
         if (GetInputState(BFM_INPUT_KEYBOARD, QCTRL, keyboard)) qualifiers = keyboard.GetInt32(BFM_INPUT_QUALIFIER);
-        if ((qualifiers & QALT) || ((qualifiers & QCTRL) && (qualifiers & QSHIFT)))
-        { InputResult("导航组合键：保留原行为", "Navigation combination: Native behavior"); return false; }
-        const Int32 profile = qualifiers & QCTRL ? 1 : (qualifiers & QSHIFT ? 2 : 0);
+        const int activeMods = ((qualifiers & QCTRL) ? kModCtrl : 0) |
+            ((qualifiers & QSHIFT) ? kModShift : 0) |
+            ((qualifiers & QALT) ? kModAlt : 0);
+
         const Int32 mode = DocumentMode(doc);
-        if (!ModeMenu(*g_settings, mode, profile).enabled) { InputResult("当前这套菜单未启用", "This menu is disabled"); return false; }
-        InputResult("已捕获右键", "RMB captured");
         const Settings settings = *g_settings;
         const UInt64 revision = g_settingsRevision;
+        std::vector<TriggerBinding> triggers;
+        std::vector<bool> enabled;
+        triggers.reserve(settings.shortcutSets.size());
+        enabled.reserve(settings.shortcutSets.size());
+        for (const auto& set : settings.shortcutSets)
+        {
+            triggers.push_back(set.trigger);
+            enabled.push_back(set.modes[mode].enabled != 0);
+        }
+        const Int32 profile = FindBestTriggerMatch(triggers, enabled, activeMouse, activeMods, IsVirtualKeyDown);
+        if (profile < 0) return false;
+
+        const TriggerBinding matchedTrigger = settings.shortcutSets[profile].trigger;
+        InputResult("已捕获快捷触发", "Shortcut captured");
         StopPreview();
 
         double screenX = 0, screenY = 0;
         if (!ScreenPointer(screenX, screenY) || !ConfigureScreen(bd, screenX, screenY))
-        { InputResult("浮层不可用：保留原生菜单", "Overlay unavailable: Native menu"); return false; }
+        { InputResult("浮层不可用：保留原生行为", "Overlay unavailable: Native behavior"); return false; }
 
         _preview = false;
         g_previewActive = false;
         _cx = std::round(msg.GetFloat(BFM_INPUT_X)); _cy = std::round(msg.GetFloat(BFM_INPUT_Y));
         _dx = _dy = 0; _hit = MenuSelection(); _view = bd; _visible = false;
 
-        // Defer tile preparation until the menu actually needs to show or a drag threshold is crossed,
-        // keeping ordinary short right-clicks instantaneous and non-disruptive to IPR/render threads.
         Bool prepared = false;
         const auto ensurePrepared = [&]() {
             if (!prepared) { Prepare(settings, profile, mode, revision); prepared = true; }
@@ -428,7 +468,7 @@ public:
         Float dx = 0, dy = 0, gestureX = 0, gestureY = 0;
         BaseContainer channels;
         const UInt32 start = static_cast<UInt32>(GeGetTimer());
-        win->MouseDragStart(KEY_MRIGHT, _cx, _cy, MOUSEDRAGFLAGS::DONTHIDEMOUSE | MOUSEDRAGFLAGS::NOMOVE);
+        win->MouseDragStart(dragKey, _cx, _cy, MOUSEDRAGFLAGS::DONTHIDEMOUSE | MOUSEDRAGFLAGS::NOMOVE);
         if (_visible) PaintOverlay();
 
         while (win->MouseDrag(&dx, &dy, &channels) == MOUSEDRAGRESULT::CONTINUE)
@@ -472,7 +512,7 @@ public:
         if (!crossed)
         {
             ClearPopup();
-            const Bool native = profile == 0 && settings.keepClick;
+            const Bool native = IsPlainRightClick(matchedTrigger) && settings.keepClick;
             if (native) InputResult("短按：打开原生菜单", "Short click: Native menu");
             else InputResult("中心取消", "Cancelled at center");
             return !native;
@@ -499,7 +539,6 @@ MenuSession* g_session = nullptr;
 class Dispatcher : public MessageData
 {
 public:
-    // Zero idle timer overhead: C4D re-queries GetTimer() after each CoreMessage.
     Int32 GetTimer() override { return g_previewActive ? 50 : 0; }
     Bool CoreMessage(Int32 id, const BaseContainer&) override
     {
@@ -554,9 +593,9 @@ void ShowPreview(const Settings& settings, Int32 profile, Int32 parent, Int32 mo
 {
     BaseDocument* doc = GetActiveDocument(); if (!doc || !g_session) return;
     StopPreview();
-    // Preview the same normalized data that would be read after saving.
     BaseContainer encoded; Encode(settings, encoded); Settings normalized; Decode(encoded, normalized);
-    g_session->StartPreview(doc, normalized, ClampValue(profile, 0, 2), parent, ClampValue(mode, 0, kModeCount - 1));
+    const Int32 maxProfile = Max(0, static_cast<Int32>(normalized.shortcutSets.size()) - 1);
+    g_session->StartPreview(doc, normalized, ClampValue(profile, 0, maxProfile), parent, ClampValue(mode, 0, kModeCount - 1));
 }
 
 Bool Register()
