@@ -6,23 +6,14 @@
 - **支持版本**：Cinema 4D **2023 / 2024 / 2025 / 2026 / 2027**（最低建议 2023.0.1、2024.3.2+、2025.0.1、2026.0.0、2027.0.0）
 - **正式插件 ID**：`1075310` / `1075321` / `1075322`（Maxon PluginCafe 注册）
 
-## 界面预览
-
-<p align="center">
-  <img src="image/image(1).png" width="320" alt="主面板界面">
-  &nbsp;&nbsp;
-  <img src="image/Image(2).png" width="320" alt="属性选择面板">
-</p>
-
----
 
 ## 界面预览
 
-![界面预览 1](<image/image (1).png>)
-![界面预览 2](<image/image (2).png>)
-![界面预览 3](<image/image (3).png>)
-![界面预览 4](<image/image (4).png>)
-
+| 右键滑动呼出 | Ctrl+右键滑动 |
+| :---: | :---: |
+| ![预览 1](<image/image (1).png>) | ![预览 2](<image/image (2).png>) |
+| **Shift+右键滑动** | **菜单设置面板** |
+| ![预览 3](<image/image (3).png>) | ![预览 4](<image/image (4).png>) |
 ---
 
 ## 功能特性
