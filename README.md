@@ -38,7 +38,7 @@
 ### 方式一：Windows 一键安装程序（推荐）
 
 <p>
-  <img src="image/image%20(8).png" width="540" alt="C4D 右键滑动菜单安装程序" />
+  <img src="image/image%20(8).png" width="800" alt="C4D 右键滑动菜单安装程序" />
 </p>
 
 1. 下载并双击运行 **`C4D-Marking-Menu-2023-2027-v0.21.0-Setup.exe`**（启动时点击“是”允许管理员权限）。
