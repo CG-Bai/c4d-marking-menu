@@ -12,18 +12,93 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#ifdef DrawText
+#undef DrawText
+#endif
 #endif
 
 namespace marking
 {
+class HoldKeyGridArea : public ui::InteractiveArea
+{
+    Int32 _selectedVk = 0;
+    Int32 _language = 0;
+
+    static Float KeyWeight(Int32 vk)
+    {
+        if (vk == 0) return 1.7;
+        if (vk == 0x20) return 2.4;
+        if (vk == 0x09) return 1.5;
+        return 1.0;
+    }
+
+    String KeyCaption(Int32 vk) const
+    {
+        if (vk == 0) return Text("无", "None", _language);
+        return String(HoldKeyLabel(vk));
+    }
+
+public:
+    void Sync(Int32 selectedVk, Int32 language)
+    {
+        _selectedVk = ValidHoldKeyVk(selectedVk) ? selectedVk : 0;
+        _language = language;
+    }
+
+    Bool GetMinSize(Int32& w, Int32& h) override { w = 480; h = 156; return true; }
+
+    void DrawMsg(Int32 x1, Int32 y1, Int32 x2, Int32 y2, const BaseContainer&) override
+    {
+        OffScreenOn(); SetClippingRegion(x1, y1, x2, y2);
+        ResetHits();
+        const Int32 W = GetWidth(), H = GetHeight();
+        DrawSetPen(ui::kCard); DrawRectangle(0, 0, W, H);
+
+        const Int32 padX = 2, padY = 4;
+        const Int32 gapX = 4, gapY = 4;
+        const Int32 rowCount = 5;
+        const Int32 rowH = Max(24, (H - 2 * padY - (rowCount - 1) * gapY) / rowCount);
+
+        for (Int32 r = 0; r < rowCount; ++r)
+        {
+            const auto& row = kHoldKeyRows[r];
+            Float totalWeight = 0.0;
+            for (Int32 c = 0; c < row.count; ++c) totalWeight += KeyWeight(row.vks[c]);
+            const Int32 availW = Max(120, W - 2 * padX - (row.count - 1) * gapX);
+            const Int32 ry = padY + r * (rowH + gapY);
+
+            Float accumW = 0.0;
+            Int32 curX = padX;
+            for (Int32 c = 0; c < row.count; ++c)
+            {
+                const Int32 vk = row.vks[c];
+                const Float w = KeyWeight(vk);
+                accumW += w;
+                const Int32 nextEdge = (c == row.count - 1)
+                    ? (W - padX)
+                    : (padX + static_cast<Int32>(std::lround(availW * (accumW / totalWeight))) + c * gapX);
+                const Int32 kw = Max(18, nextEdge - curX);
+                const Bool sel = (vk == _selectedVk);
+                const Bool hov = IsHovered(1, vk);
+                const Vector fill = sel ? ui::kPrimaryFill : (hov ? ui::kCardHover : ui::kSurface);
+                const Vector border = sel ? ui::kPrimaryBorder : (hov ? ui::kBorderLight : ui::kBorder);
+                const Vector fg = sel ? ui::kText : (hov ? ui::kText : ui::kTextMuted);
+                ui::DrawPill(*this, curX, ry, kw, rowH, 4.0, KeyCaption(vk), fill, border, fg, sel);
+                AddHit(curX, ry, kw, rowH, 1, vk, true);
+                curX = nextEdge + gapX;
+            }
+        }
+    }
+};
+
 class TriggerDialog : public AsyncDialog
 {
     enum
     {
-        TD_FRAME = 10, TD_HEADER, TD_BODY, TD_CARD_NAME, TD_CARD_TRIG, TD_MOD_ROW, TD_KEY_ROW, TD_FOOTER,
+        TD_FRAME = 10, TD_HEADER, TD_BODY, TD_CARD_NAME, TD_CARD_TRIG, TD_TRIG_TOP, TD_MOD_ROW, TD_KEY_ROW, TD_HOLDKEY_GRID, TD_FOOTER,
         TD_NAME_ZH = 20, TD_NAME_EN,
         TD_MOUSE, TD_CTRL, TD_SHIFT, TD_ALT,
-        TD_HOLDKEY, TD_CAPTURE, TD_ACCENT
+        TD_HOLDKEY_LABEL, TD_CAPTURE, TD_ACCENT
     };
 
     String _nameZh, _nameEn;
@@ -36,6 +111,7 @@ class TriggerDialog : public AsyncDialog
 
     ui::DialogHeaderArea _header;
     ui::ActionStripArea _captureStrip;
+    HoldKeyGridArea _holdKeyGrid;
     ui::DialogFooterArea _footer;
 
     String T(const Char* zh, const Char* en) const { return Text(zh, en, _language); }
@@ -47,8 +123,7 @@ class TriggerDialog : public AsyncDialog
         Int32 mouse = kMouseRight; GetInt32(TD_MOUSE, mouse);
         Bool ctrl = false, shift = false, alt = false;
         GetBool(TD_CTRL, ctrl); GetBool(TD_SHIFT, shift); GetBool(TD_ALT, alt);
-        Int32 vk = 0; GetInt32(TD_HOLDKEY, vk);
-        _trigger = NormalizeTrigger({mouse, (ctrl ? kModCtrl : 0) | (shift ? kModShift : 0) | (alt ? kModAlt : 0), vk});
+        _trigger = NormalizeTrigger({mouse, (ctrl ? kModCtrl : 0) | (shift ? kModShift : 0) | (alt ? kModAlt : 0), _trigger.holdKeyVk});
         Float brightness = 1.0;
         GetColorField(TD_ACCENT, _accent, brightness);
         _accent = UiColor(_accent * brightness);
@@ -66,6 +141,14 @@ class TriggerDialog : public AsyncDialog
         const String trig = TriggerText(_trigger, _language);
         _header.Sync(title, T("支持自定义按住键、修饰键与鼠标侧键（X1 / X2）", "Supports custom hold keys, modifiers, and side mouse buttons (X1 / X2)"), trig);
         _header.Redraw();
+
+        const String keyLabel = _trigger.holdKeyVk == 0
+            ? T("无（不要求按住键盘键）", "None (no hold key)")
+            : String(HoldKeyLabel(_trigger.holdKeyVk));
+        SetString(TD_HOLDKEY_LABEL, keyLabel);
+
+        _holdKeyGrid.Sync(_trigger.holdKeyVk, _language);
+        _holdKeyGrid.Redraw();
 
         const Bool duplicate = HasDuplicateTrigger();
         String status;
@@ -92,7 +175,7 @@ class TriggerDialog : public AsyncDialog
 
         _captureStrip.Sync({
             {TD_CAPTURE, _capturing ? T("等待按键… (Esc 取消)", "Listening… (Esc)") : T("按键捕获…", "Capture Key…"), _capturing, true, false}
-        }, _capturing ? T("按 Backspace 可清除按住键", "Press Backspace to clear hold key") : T("点击后直接按键盘录入按住键", "Click and press a key to bind"), ui::kCard);
+        }, _capturing ? T("按 Backspace 可清除按住键", "Press Backspace to clear hold key") : T("点击按键网格选择，或点左侧直接按键盘录入", "Click a key below or capture from keyboard"), ui::kCard);
         _captureStrip.Redraw();
 
         _footer.Sync(status, {
@@ -133,6 +216,12 @@ public:
           _accent(UiColor(source.accent)), _others(otherTriggers), _language(language), _creating(creating)
     {
         DialogLanguage(language);
+        _holdKeyGrid.SetClickHandler([this](Int32, Int32 vk)
+        {
+            _trigger.holdKeyVk = ValidHoldKeyVk(vk) ? vk : 0;
+            if (_capturing) StopCapture();
+            else UpdateSummary();
+        });
         _captureStrip.SetClickHandler([this](Int32 action, Int32)
         {
             if (action == TD_CAPTURE) ToggleCapture();
@@ -182,9 +271,13 @@ public:
         AddColorField(TD_ACCENT, BFH_LEFT, 180, 18, colorFlags);
         GroupEnd();
 
-        GroupBegin(TD_CARD_TRIG, BFH_SCALEFIT | BFV_TOP, 2, 0, String(), ui::RoundedGroupFlag());
-        GroupBorderSpace(14, 12, 14, 12); GroupSpace(12, 8);
+        GroupBegin(TD_CARD_TRIG, BFH_SCALEFIT | BFV_TOP, 1, 0, String(), ui::RoundedGroupFlag());
+        GroupBorderSpace(14, 12, 14, 12); GroupSpace(0, 8);
         ui::StyleDarkCard(*this, TD_CARD_TRIG, ui::kCard);
+
+        GroupBegin(TD_TRIG_TOP, BFH_SCALEFIT | BFV_TOP, 2, 0, String(), 0);
+        GroupSpace(12, 8);
+        SetDefaultColor(TD_TRIG_TOP, COLOR_BG, ui::kCard);
 
         AddStaticText(0, BFH_LEFT | BFV_CENTER, 0, 0, T("触发鼠标键", "Mouse Button"), 0);
         AddComboBox(TD_MOUSE, BFH_SCALEFIT, 240);
@@ -202,14 +295,17 @@ public:
         GroupEnd();
 
         AddStaticText(0, BFH_LEFT | BFV_CENTER, 0, 0, T("按住键盘键", "Hold Keyboard Key"), 0);
-        AddComboBox(TD_HOLDKEY, BFH_SCALEFIT, 240);
-        for (const auto& choice : kHoldKeyChoices)
-            AddChild(TD_HOLDKEY, choice.vk, choice.vk == 0 ? T("无（不要求按住字母键）", "None") : String(choice.label));
+        AddStaticText(TD_HOLDKEY_LABEL, BFH_SCALEFIT | BFV_CENTER, 0, 0, String(), BORDER_WITH_TITLE_BOLD);
 
         AddStaticText(0, BFH_LEFT | BFV_CENTER, 0, 0, T("快捷录入", "Quick Capture"), 0);
         AddUserArea(TD_KEY_ROW, BFH_SCALEFIT | BFV_CENTER, 0, SizePix(34));
         AttachUserArea(_captureStrip, TD_KEY_ROW);
-        GroupEnd();
+        GroupEnd(); // TD_TRIG_TOP
+
+        AddUserArea(TD_HOLDKEY_GRID, BFH_SCALEFIT | BFV_TOP, 0, SizePix(156));
+        AttachUserArea(_holdKeyGrid, TD_HOLDKEY_GRID);
+
+        GroupEnd(); // TD_CARD_TRIG
 
         GroupEnd(); // TD_BODY
 
@@ -228,7 +324,6 @@ public:
         SetBool(TD_CTRL, (_trigger.modifiers & kModCtrl) != 0);
         SetBool(TD_SHIFT, (_trigger.modifiers & kModShift) != 0);
         SetBool(TD_ALT, (_trigger.modifiers & kModAlt) != 0);
-        SetInt32(TD_HOLDKEY, _trigger.holdKeyVk);
         SetColorField(TD_ACCENT, _accent, 1, 1, DR_COLORFIELD_NO_BRIGHTNESS);
         SetTimer(120);
         UpdateSummary();
@@ -237,6 +332,7 @@ public:
 
     void Timer(const BaseContainer&) override
     {
+        _holdKeyGrid.ClearStaleHover();
         _captureStrip.ClearStaleHover();
         _footer.ClearStaleHover();
         if (!_capturing) return;
@@ -248,7 +344,7 @@ public:
         }
         if ((GetAsyncKeyState(VK_BACK) & 0x8000) != 0 || (GetAsyncKeyState(VK_DELETE) & 0x8000) != 0)
         {
-            SetInt32(TD_HOLDKEY, 0);
+            _trigger.holdKeyVk = 0;
             StopCapture();
             return;
         }
@@ -257,7 +353,7 @@ public:
             if (choice.vk == 0) continue;
             if ((GetAsyncKeyState(choice.vk) & 0x8000) != 0)
             {
-                SetInt32(TD_HOLDKEY, choice.vk);
+                _trigger.holdKeyVk = choice.vk;
                 StopCapture();
                 return;
             }
@@ -273,7 +369,7 @@ public:
             Finish(false);
         }
         else if (id == IDC_OK) Confirm();
-        else if (id == TD_MOUSE || id == TD_CTRL || id == TD_SHIFT || id == TD_ALT || id == TD_HOLDKEY || id == TD_ACCENT)
+        else if (id == TD_MOUSE || id == TD_CTRL || id == TD_SHIFT || id == TD_ALT || id == TD_ACCENT)
         {
             UpdateSummary();
         }

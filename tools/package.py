@@ -1,10 +1,16 @@
-"""Package GPL-3.0 release archives (2023-2027 binary ZIP + complete corresponding source ZIP)."""
+"""Package GPL-3.0 release archives (Windows installer EXE + 2023-2027 binary ZIP + source ZIP)."""
 from pathlib import Path
+import argparse
 import hashlib
 import json
 import shutil
 import zipfile
 from build import ROOT, read_plugin_metadata
+from build_installer import build_installer
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--skip-installer", action="store_true")
+args = parser.parse_args()
 
 meta = read_plugin_metadata()
 VERSION = meta["version"]
@@ -42,7 +48,6 @@ for item in RELEASES:
     plugin = OUTPUT / folder / "c4d_marking_menu"
     plugin.mkdir(parents=True, exist_ok=True)
     shutil.copy2(built, plugin / built.name)
-    shutil.copy2(license_file, plugin / "LICENSE")
     shutil.copytree(ROOT / "plugins/c4d_marking_menu/res", plugin / "res")
     releases.append({
         "folder": folder,
@@ -62,6 +67,14 @@ if not defaults.is_file():
     raise SystemExit("Tracked default configuration asset assets/default-configuration.c4dmenu is missing.")
 shutil.copy2(defaults, OUTPUT / "Default-Configuration.c4dmenu")
 
+installer_exe_dest = None
+installer_sha256 = None
+if not args.skip_installer:
+    built_exe = build_installer(verify=True)
+    installer_exe_dest = DIST / f"{PACKAGE_STEM}-Setup.exe"
+    shutil.copy2(built_exe, installer_exe_dest)
+    installer_sha256 = hashlib.sha256(installer_exe_dest.read_bytes()).hexdigest()
+
 manifest = {
     "name": "C4D Marking Menu",
     "version": VERSION,
@@ -77,6 +90,11 @@ manifest = {
     "configurationSchema": meta["schema"],
     "defaultConfigurationSha256": hashlib.sha256(defaults.read_bytes()).hexdigest(),
 }
+if installer_exe_dest is not None:
+    manifest["installer"] = {
+        "file": installer_exe_dest.name,
+        "sha256": installer_sha256,
+    }
 (OUTPUT / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 binary_archive = DIST / f"{PACKAGE_STEM}.zip"
@@ -92,7 +110,7 @@ source_paths = [
     ROOT / "LICENSE",
     ROOT / "README.md",
 ]
-for directory in ("assets", "docs", "plugins", "tests", "tools"):
+for directory in ("assets", "docs", "installer", "plugins", "tests", "tools"):
     for path in sorted((ROOT / directory).rglob("*")):
         if path.is_file() and "__pycache__" not in path.parts:
             source_paths.append(path)
@@ -101,6 +119,8 @@ with zipfile.ZipFile(source_archive, "w", zipfile.ZIP_DEFLATED) as z:
     for path in source_paths:
         z.write(path, Path(f"{PACKAGE_STEM}-Source") / path.relative_to(ROOT))
 
+if installer_exe_dest is not None:
+    print(f"Installer EXE:  {installer_exe_dest}")
 print(f"Binary package: {binary_archive}")
 print(f"Source package: {source_archive}")
 print(json.dumps(manifest, indent=2))

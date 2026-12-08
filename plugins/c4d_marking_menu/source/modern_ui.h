@@ -33,6 +33,8 @@ inline const Vector kCardHover = Rgb(58, 58, 58);      // #3A3A3A (hovered contr
 inline const Vector kRowNormal = Rgb(38, 38, 38);      // #262626
 inline const Vector kRowAlt = Rgb(35, 35, 35);         // #232323
 inline const Vector kRowHover = Rgb(54, 54, 54);       // #363636
+inline const Vector kRowSelected = Rgb(54, 80, 108);   // #36506C (selected row synced with preview)
+inline const Vector kDropHighlight = Rgb(46, 72, 98);  // #2E4862 (command drag-drop target)
 inline const Vector kBorder = Rgb(62, 62, 62);         // #3E3E3E (1px crisp hairline)
 inline const Vector kBorderLight = Rgb(86, 86, 86);    // #565656 (hover hairline)
 
@@ -646,7 +648,7 @@ public:
         Redraw();
     }
 
-    Bool GetMinSize(Int32& w, Int32& h) override { w = 256; h = 360; return true; }
+    Bool GetMinSize(Int32& w, Int32& h) override { w = 186; h = 360; return true; }
 
     void DrawMsg(Int32 x1, Int32 y1, Int32 x2, Int32 y2, const BaseContainer&) override
     {
@@ -654,20 +656,27 @@ public:
         ResetHits();
         const Int32 W = GetWidth(), H = GetHeight();
         DrawSetPen(kSurface); DrawRectangle(0, 0, W, H);
-        DrawSetPen(kBorder); DrawLine(W - 1, 0, W - 1, H);
 
         // Header
         const Int32 headerH = 42;
-        DrawLabel(*this, T("快捷键组合", "SHORTCUT SETS"), 14, headerH / 2, 130, kTextMuted, true);
-        const String cnt = String::IntToString(static_cast<Int32>(_items.size()));
-        DrawPill(*this, 112, 11, 28, 20, 4.0, cnt, kCard, kBorder, kTextMuted, false);
+        const Int32 addW = 66;
+        const Int32 addX = W - addW - 10;
+        const String titleTxt = T("快捷键组合", "SHORTCUT SETS");
+        DrawSetFont(FONT_BOLD);
+        const Int32 titleW = DrawGetTextWidth(titleTxt);
+        DrawLabel(*this, titleTxt, 12, headerH / 2, Max(60, addX - 18), kTextMuted, true);
+        const Int32 badgeX = 12 + titleW + 8;
+        if (badgeX + 28 < addX - 6)
+        {
+            const String cnt = String::IntToString(static_cast<Int32>(_items.size()));
+            DrawPill(*this, badgeX, 11, 28, 20, 4.0, cnt, kCard, kBorder, kTextMuted, false);
+        }
 
-        const Int32 addW = 70;
         const Bool addHov = IsHovered(SB_ADD, 0);
-        DrawPill(*this, W - addW - 12, 8, addW, 26, 5.0, T("+ 新增", "+ Add"),
+        DrawPill(*this, addX, 8, addW, 26, 5.0, T("+ 新增", "+ Add"),
             _canAdd ? (addHov ? kActiveFillHover : kActiveFill) : kCard,
             _canAdd ? kActiveBorder : kBorder, _canAdd ? kText : kTextDim, true);
-        AddHit(W - addW - 12, 8, addW, 26, SB_ADD, 0, _canAdd);
+        AddHit(addX, 8, addW, 26, SB_ADD, 0, _canAdd);
         DrawSetPen(kBorder); DrawLine(10, headerH, W - 11, headerH);
 
         // List area
@@ -763,7 +772,7 @@ public:
         _selectedMask = selectedMask; _previewMode = previewMode; _language = language;
         _primaryCount = primaryCount; _canAddRadial = canAddRadial; _canAdd = canAdd; _previewActive = previewActive;
     }
-    Bool GetMinSize(Int32& w, Int32& h) override { w = 680; h = 84; return true; }
+    Bool GetMinSize(Int32& w, Int32& h) override { w = 380; h = 84; return true; }
 
     void DrawMsg(Int32 x1, Int32 y1, Int32 x2, Int32 y2, const BaseContainer&) override
     {
@@ -810,34 +819,14 @@ public:
             cx += chipWidths[i] + 2;
         }
 
-        // Right side of Row 1: Preview Mode Selector + Preview / Close Preview
-        Int32 rx = W - 20;
-        const Int32 closeW = 76;
-        rx -= closeW;
-        const Bool closeHov = IsHovered(TB_CLOSE_PREVIEW, 0);
-        DrawPill(*this, rx, row1Y, closeW, pillH, 5.0, T("关闭预览", "Close"),
-            _previewActive ? (closeHov ? kActiveFillHover : kActiveFill) : kCanvas,
-            _previewActive ? kActiveBorder : kBorder, _previewActive ? kText : kTextDim, false);
-        AddHit(rx, row1Y, closeW, pillH, TB_CLOSE_PREVIEW, 0, _previewActive);
-
-        rx -= 6;
-        const Int32 prevW = 84;
-        rx -= prevW;
-        const Bool prevHov = IsHovered(TB_PREVIEW, 0);
-        DrawPill(*this, rx, row1Y, prevW, pillH, 5.0, T("▶ 预览", "▶ Preview"),
-            prevHov ? kActiveFillHover : kActiveFill, kActiveBorder, kText, true);
-        AddHit(rx, row1Y, prevW, pillH, TB_PREVIEW, 0);
-
-        rx -= 8;
-        const String pmLabel = ModeName(_previewMode, _language) + String(" ▾");
+        // Right side of Row 1: Subtle Shift+F12 drag-drop badge
+        const String dndTxt = T("支持 Shift+F12 拖入命令", "Drop from Shift+F12");
         DrawSetFont(FONT_STANDARD);
-        const Int32 pmW = Max(94, DrawGetTextWidth(pmLabel) + 22);
-        rx -= pmW;
-        if (rx > x + trackW + 12)
+        const Int32 dndW = DrawGetTextWidth(dndTxt) + 20;
+        const Int32 dndX = W - 20 - dndW;
+        if (dndX > x + trackW + 12)
         {
-            const Bool pmHov = IsHovered(TB_PREVIEW_MODE, 0);
-            DrawPill(*this, rx, row1Y, pmW, pillH, 5.0, pmLabel, pmHov ? kCardHover : kCard, pmHov ? kBorderLight : kBorder, kText, false);
-            AddHit(rx, row1Y, pmW, pillH, TB_PREVIEW_MODE, 0);
+            DrawPill(*this, dndX, row1Y, dndW, pillH, 5.0, dndTxt, kCanvas, kBorder, kTextDim, false);
         }
 
         // Row 2: Primary Menu Actions
@@ -907,7 +896,7 @@ class GeneralTopArea : public InteractiveArea
     String T(const Char* zh, const Char* en) const { return Text(zh, en, _snapshot.language); }
 public:
     void Sync(const Settings& draft) { _snapshot = draft; }
-    Bool GetMinSize(Int32& w, Int32& h) override { w = 680; h = 232; return true; }
+    Bool GetMinSize(Int32& w, Int32& h) override { w = 380; h = 232; return true; }
 
     void DrawMsg(Int32 x1, Int32 y1, Int32 x2, Int32 y2, const BaseContainer&) override
     {
@@ -916,7 +905,7 @@ public:
         const Int32 W = GetWidth(), H = GetHeight();
         DrawSetPen(kCanvas); DrawRectangle(0, 0, W, H);
 
-        const Int32 contentW = Min(920, Max(560, W - 48));
+        const Int32 contentW = Min(920, Max(340, W - 28));
         const Int32 left = (W - contentW) / 2;
         Int32 y = 16;
 
@@ -925,9 +914,10 @@ public:
             const Int32 rowH = 56;
             const Bool hov = IsHovered(action, 0);
             DrawCard(*this, left, y, contentW, rowH, 6.0, hov ? kCardHover : kCard, hov ? kBorderLight : kBorder);
-            DrawLabel(*this, title, left + 16, y + 19, contentW - 250, kText, true);
-            DrawLabel(*this, sub, left + 16, y + 39, contentW - 250, kTextMuted, false);
-            const Int32 pillW = 196;
+            const Int32 pillW = Min(196, Max(116, contentW / 3));
+            const Int32 textMaxW = Max(80, contentW - pillW - 38);
+            DrawLabel(*this, title, left + 16, y + 19, textMaxW, kText, true);
+            DrawLabel(*this, sub, left + 16, y + 39, textMaxW, kTextMuted, false);
             DrawPill(*this, left + contentW - pillW - 14, y + (rowH - 28) / 2, pillW, 28, 5.0, value,
                 active ? kActiveFill : kSurface, active ? kActiveBorder : kBorder, active ? kText : kTextMuted, active);
             AddHit(left, y, contentW, rowH, action, 0);
@@ -965,7 +955,7 @@ class GeneralBottomArea : public InteractiveArea
     String T(const Char* zh, const Char* en) const { return Text(zh, en, _language); }
 public:
     void Sync(Int32 language) { _language = language; }
-    Bool GetMinSize(Int32& w, Int32& h) override { w = 680; h = 92; return true; }
+    Bool GetMinSize(Int32& w, Int32& h) override { w = 380; h = 92; return true; }
 
     void DrawMsg(Int32 x1, Int32 y1, Int32 x2, Int32 y2, const BaseContainer&) override
     {
@@ -974,7 +964,7 @@ public:
         const Int32 W = GetWidth(), H = GetHeight();
         DrawSetPen(kCanvas); DrawRectangle(0, 0, W, H);
 
-        const Int32 contentW = Min(920, Max(560, W - 48));
+        const Int32 contentW = Min(920, Max(340, W - 28));
         const Int32 left = (W - contentW) / 2;
         const Int32 y = 10;
 
@@ -1046,7 +1036,7 @@ public:
         }
     }
 
-    Bool GetMinSize(Int32& w, Int32& h) override { w = 720; h = Max(460, ContentHeight()); return true; }
+    Bool GetMinSize(Int32& w, Int32& h) override { w = 380; h = Max(460, ContentHeight()); return true; }
 
     void DrawMsg(Int32 x1, Int32 y1, Int32 x2, Int32 y2, const BaseContainer&) override
     {
@@ -1055,7 +1045,7 @@ public:
         const Int32 W = GetWidth(), H = GetHeight();
         DrawSetPen(kCanvas); DrawRectangle(0, 0, W, H);
 
-        const Int32 contentW = Min(980, Max(620, W - 48));
+        const Int32 contentW = Min(980, Max(360, W - 28));
         const Int32 left = (W - contentW) / 2;
         Int32 y = 18;
 

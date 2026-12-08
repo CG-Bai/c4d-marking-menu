@@ -103,6 +103,7 @@ struct Settings
     Int32 deadZone = 24, radius = 100, delay = 140;
     Int32 language = 0; // 0 follows C4D, 1 Chinese, 2 English.
     Int32 transparency = 20;
+    Float splitWeight[3] = {16.0, 28.0, 56.0};
     ButtonStyle style;
     std::vector<ShortcutSet> shortcutSets;
     std::vector<Slot> submenuLibrary;
@@ -700,6 +701,17 @@ inline void ReadConfiguration(const BaseContainer& bc, Settings& s)
     if (schema >= 12) for (Int32 i = 0; i < ClampValue(bc.GetInt32(22), 0, kMaxPrimaryPresets); ++i)
         if (const BaseContainer* saved = bc.GetContainerInstance(2000 + i))
             s.primaryLibrary.push_back(DecodePrimaryPreset(*saved, schema));
+
+    if (bc.GetDataPointer(23) && bc.GetDataPointer(24) && bc.GetDataPointer(25))
+    {
+        const Float w0 = bc.GetFloat(23, 16.0), w1 = bc.GetFloat(24, 28.0), w2 = bc.GetFloat(25, 56.0);
+        if (std::isfinite(w0) && std::isfinite(w1) && std::isfinite(w2) && w0 > 0.0 && w1 > 0.0 && w2 > 0.0)
+        {
+            s.splitWeight[0] = ClampValue(w0, 5.0, 85.0);
+            s.splitWeight[1] = ClampValue(w1, 5.0, 85.0);
+            s.splitWeight[2] = ClampValue(w2, 5.0, 85.0);
+        }
+    }
 }
 inline void Defaults(Settings& s)
 {
@@ -727,6 +739,10 @@ inline void Encode(const Settings& raw, BaseContainer& bc)
     const Int32 priCount = Min(static_cast<Int32>(s.primaryLibrary.size()), kMaxPrimaryPresets);
     bc.SetInt32(22, priCount);
     for (Int32 i = 0; i < priCount; ++i) bc.SetContainer(2000 + i, EncodePrimaryPreset(s.primaryLibrary[i]));
+
+    bc.SetFloat(23, ClampValue(std::isfinite(s.splitWeight[0]) ? s.splitWeight[0] : 16.0, 5.0, 85.0));
+    bc.SetFloat(24, ClampValue(std::isfinite(s.splitWeight[1]) ? s.splitWeight[1] : 28.0, 5.0, 85.0));
+    bc.SetFloat(25, ClampValue(std::isfinite(s.splitWeight[2]) ? s.splitWeight[2] : 56.0, 5.0, 85.0));
 }
 inline void Decode(const BaseContainer& bc, Settings& s)
 {

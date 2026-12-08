@@ -51,6 +51,21 @@ inline constexpr HoldKeyChoice kHoldKeyChoices[] = {
     {0xDC, "\\"}, {0xBA, ";"}, {0xDE, "'"}, {0xBC, ","}, {0xBE, "."}, {0xBF, "/"}
 };
 
+struct HoldKeyRow
+{
+    int count;
+    int vks[13];
+};
+
+// Compact 5-row QWERTY layout covering all 62 kHoldKeyChoices without a giant dropdown.
+inline constexpr HoldKeyRow kHoldKeyRows[5] = {
+    {13, {0, 0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x7B}},
+    {13, {0xC0, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 0xBD, 0xBB}},
+    {13, {0x09, 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', 0xDB, 0xDD}},
+    {12, {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', 0xBA, 0xDE, 0xDC, 0}},
+    {11, {'Z', 'X', 'C', 'V', 'B', 'N', 'M', 0xBC, 0xBE, 0xBF, 0x20, 0, 0}}
+};
+
 inline bool ValidHoldKeyVk(int vk)
 {
     for (const auto& choice : kHoldKeyChoices)

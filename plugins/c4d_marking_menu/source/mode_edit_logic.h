@@ -186,6 +186,28 @@ template<class Menu, class Item> struct BatchMenuStore
         return true;
     }
 
+    bool InsertRelative(int profile, int anchorUid, bool after, Item item, int limit, int* outUid = nullptr)
+    {
+        if (!CanAdd(profile, limit)) return false;
+        item.uid = NextUid(); lastIssuedUid = item.uid;
+        if (outUid) *outUid = item.uid;
+        for (int m = 0; m < kModeCount; ++m) if (Selected(m))
+        {
+            auto& items = banks[profile].modes[m].extras;
+            auto it = std::find_if(items.begin(), items.end(), [&](const Item& e) { return e.uid == anchorUid; });
+            if (it != items.end())
+            {
+                if (after) ++it;
+                items.insert(it, item);
+            }
+            else
+            {
+                items.push_back(item);
+            }
+        }
+        return true;
+    }
+
     void Remove(int profile, const ModeRow& row)
     {
         if (!ValidProfile(profile)) return;
@@ -227,6 +249,52 @@ template<class Menu, class Item> struct BatchMenuStore
             for (int i = 0; i < static_cast<int>(items.size()); ++i)
                 if (items[i].uid == row.uid) { MoveListItem(items, i, delta); break; }
         }
+    }
+
+    bool ReorderLower(int profile, int sourceUid, int targetUid, bool after)
+    {
+        if (!ValidProfile(profile) || selected == 0 || sourceUid <= 0 || targetUid <= 0 || sourceUid == targetUid)
+            return false;
+        bool changed = false;
+        for (int m = 0; m < kModeCount; ++m) if (Selected(m))
+        {
+            auto& items = banks[profile].modes[m].extras;
+            auto srcIt = std::find_if(items.begin(), items.end(), [&](const Item& e) { return e.uid == sourceUid; });
+            auto dstIt = std::find_if(items.begin(), items.end(), [&](const Item& e) { return e.uid == targetUid; });
+            if (srcIt == items.end() || dstIt == items.end()) continue;
+            const int srcIdx = static_cast<int>(srcIt - items.begin());
+            const int dstIdx = static_cast<int>(dstIt - items.begin());
+            Item moved = std::move(*srcIt);
+            items.erase(srcIt);
+            auto newDst = std::find_if(items.begin(), items.end(), [&](const Item& e) { return e.uid == targetUid; });
+            if (newDst == items.end()) continue;
+            if (after) ++newDst;
+            const int insertIdx = static_cast<int>(newDst - items.begin());
+            items.insert(newDst, std::move(moved));
+            if (insertIdx != srcIdx || dstIdx != srcIdx) changed = true;
+        }
+        return changed;
+    }
+
+    bool SwapOrMoveRadial(int profile, int fromDir, int toDir)
+    {
+        if (!ValidProfile(profile) || selected == 0 || fromDir < 0 || fromDir >= 8 || toDir < 0 || toDir >= 8 || fromDir == toDir)
+            return false;
+        bool changed = false;
+        const int fromBit = 1 << fromDir;
+        const int toBit = 1 << toDir;
+        for (int m = 0; m < kModeCount; ++m) if (Selected(m))
+        {
+            Menu& menu = banks[profile].modes[m];
+            const bool hasFrom = (menu.radialMask & fromBit) != 0;
+            const bool hasTo = (menu.radialMask & toBit) != 0;
+            if (!hasFrom && !hasTo) continue;
+            std::swap(menu.slots[fromDir], menu.slots[toDir]);
+            if (hasFrom) menu.radialMask |= toBit; else menu.radialMask &= ~toBit;
+            if (hasTo) menu.radialMask |= fromBit; else menu.radialMask &= ~fromBit;
+            changed = true;
+        }
+        return changed;
     }
 
     // Apply a primary menu preset (8 radial slots + lower extras) to all selected modes of `profile`.

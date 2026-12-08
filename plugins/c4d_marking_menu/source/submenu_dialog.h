@@ -7,13 +7,14 @@
 #include "library_dialog.h"
 #include "name_fields.h"
 #include "modern_ui.h"
+#include "command_drag.h"
 
 namespace marking
 {
 enum SubmenuGadget
 {
     SM_FRAME = 39, SM_SCROLL = 40, SM_TOP_CARD = 41, SM_HEADER = 42, SM_STRIP = 43, SM_FOOTER = 44,
-    SM_TABLE_HEADER = 46, SM_ROWS = 50,
+    SM_TABLE_HEADER = 46, SM_DROP_ADD_ROW = 47, SM_DROP_ADD_TEXT = 49, SM_ROWS = 50,
     SM_COLUMNS = 60, SM_ADD, SM_FIELDS, SM_PREVIEW, SM_TEMPLATE, SM_GROUP_ZH, SM_GROUP_EN, SM_STORE, SM_LIBRARY,
     SM_PRESET = 1000, SM_ZH = 1600, SM_EN = 1800,
     SM_AUTO = 2000, SM_STYLE = 2200, SM_UP = 2400, SM_DOWN = 2600, SM_REMOVE = 2800, SM_ROW_GROUP = 4000
@@ -30,7 +31,7 @@ class SubmenuDialog : public AsyncDialog
     std::vector<Int32> _keys;
     Int32 _nextKey = 1;
     Int32 _profile = 0, _row = 0;
-    Int32 _template = kFields, _hover = -1;
+    Int32 _template = kFields, _hover = -1, _dropRow = -2;
     Bool _pickerOpen = false, _libraryEditing = false, _initialized = false;
 
     ui::DialogHeaderArea _header;
@@ -91,6 +92,17 @@ class SubmenuDialog : public AsyncDialog
     {
         if (i >= 0 && i < Count()) RowBackground(*this, SM_ROW_GROUP + i, highlight, RowBaseColor(i), ui::kRowHover);
     }
+    void SetDropRowHighlight(Int32 nextDropRow)
+    {
+        if (nextDropRow == _dropRow) return;
+        const Int32 prev = _dropRow;
+        _dropRow = nextDropRow;
+        if (prev >= 0 && prev < Count()) ColorRow(prev, prev == _hover);
+        else if (prev == -1) RowBackground(*this, SM_DROP_ADD_ROW, false, ui::kSurface, ui::kDropHighlight);
+
+        if (_dropRow >= 0 && _dropRow < Count()) RowBackground(*this, SM_ROW_GROUP + _dropRow, true, RowBaseColor(_dropRow), ui::kDropHighlight);
+        else if (_dropRow == -1) RowBackground(*this, SM_DROP_ADD_ROW, true, ui::kSurface, ui::kDropHighlight);
+    }
     void Read()
     {
         GetInt32(SM_COLUMNS, _value.columns);
@@ -145,10 +157,15 @@ class SubmenuDialog : public AsyncDialog
             AddButton(SM_REMOVE + i, BFH_SCALEFIT, 55, 0, T("移除", "Remove"));
             GroupEnd(); GroupWeightsLoad(SM_ROW_GROUP + i, columns);
         }
+        BeginHoverRow(*this, SM_DROP_ADD_ROW, 1, ui::kSurface);
+        AddStaticText(SM_DROP_ADD_TEXT, BFH_SCALEFIT | BFV_CENTER, 0, 0,
+            T("+ 将命令管理器 (Shift+F12) 中的命令拖到任意行可修改，拖到此处可新增子项",
+              "+ Drag a command from Command Manager (Shift+F12) onto any row to replace, or here to add"), 0);
+        GroupEnd();
     }
     void Rebuild()
     {
-        _hover = -1; LayoutFlushGroup(SM_ROWS); BuildRows(); LayoutChanged(SM_ROWS); Fill();
+        _hover = -1; _dropRow = -2; LayoutFlushGroup(SM_ROWS); BuildRows(); LayoutChanged(SM_ROWS); Fill();
     }
     Bool PrepareForConfirm()
     {
@@ -344,8 +361,68 @@ public:
         if (_pickerOpen) return;
         _strip.ClearStaleHover();
         _footer.ClearStaleHover();
+        if (_dropRow != -2) return;
         const Int32 row = HoveredRow(*this, SM_ROW_GROUP, Count(), SM_SCROLL);
         if (row != _hover) { ColorRow(_hover, false); _hover = row; ColorRow(_hover, true); }
+    }
+    Int32 Message(const BaseContainer& msg, BaseContainer& result) override
+    {
+        if (msg.GetId() == BFM_DRAGRECEIVE && _initialized)
+        {
+            if (msg.GetInt32(BFM_DRAG_ESC) || msg.GetInt32(BFM_DRAG_LOST))
+            {
+                SetDropRowHighlight(-2);
+                return AsyncDialog::Message(msg, result);
+            }
+            if (CheckDropArea(SM_SCROLL, msg, true, true))
+            {
+                DroppedCommand dropped;
+                if (ExtractDraggedCommand(*this, msg, dropped))
+                {
+                    Int32 targetRow = -1;
+                    for (Int32 i = 0; i < Count(); ++i)
+                    {
+                        if (CheckDropArea(SM_ROW_GROUP + i, msg, true, true)) { targetRow = i; break; }
+                    }
+                    if (targetRow == -1 && Count() >= kMaxSubmenuButtons)
+                    {
+                        SetDropRowHighlight(-2);
+                        SetStatus(T("二级菜单子项已达上限（最多 128 项）。", "Submenu item limit reached (max 128)."));
+                        return SetDragDestination(MOUSE_FORBIDDEN);
+                    }
+                    SetDropRowHighlight(targetRow);
+                    const Int32 cursor = targetRow >= 0 ? MOUSE_COPY : MOUSE_INSERTCOPY;
+                    if (msg.GetInt32(BFM_DRAG_FINISHED))
+                    {
+                        SetDropRowHighlight(-2);
+                        Read();
+                        if (targetRow >= 0 && targetRow < Count())
+                        {
+                            ApplyDroppedCommandToSlot(_value.children[targetRow], dropped);
+                            Refresh(targetRow, true);
+                            SetStatus(T("已替换子项为：", "Replaced item with: ") + ActionName(dropped.commandId, _settings.language));
+                        }
+                        else if (Count() < kMaxSubmenuButtons)
+                        {
+                            Slot fresh;
+                            ApplyDroppedCommandToSlot(fresh, dropped);
+                            _value.children.push_back(std::move(fresh));
+                            _keys.push_back(_nextKey++);
+                            Rebuild();
+                            SetStatus(T("已添加子项：", "Added item: ") + ActionName(dropped.commandId, _settings.language));
+                        }
+                        SetDragDestination(cursor);
+                        return 1;
+                    }
+                    return SetDragDestination(cursor);
+                }
+            }
+            else if (_dropRow != -2)
+            {
+                SetDropRowHighlight(-2);
+            }
+        }
+        return AsyncDialog::Message(msg, result);
     }
     Bool Command(Int32 id, const BaseContainer&) override
     {

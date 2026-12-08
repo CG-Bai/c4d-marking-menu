@@ -16,6 +16,8 @@ test_binaries = [
     "async_dialog_test.exe",
     "button_function_clipboard_test.exe",
     "search_and_library_test.exe",
+    "command_drag_and_preview_test.exe",
+    "installer_core_test.exe",
 ]
 
 for command in [

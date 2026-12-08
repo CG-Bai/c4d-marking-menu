@@ -7,7 +7,7 @@
 
 namespace marking
 {
-inline constexpr const char* kPluginVersion = "0.16.0";
+inline constexpr const char* kPluginVersion = "0.21.0";
 inline constexpr const char* kPluginLicense = "GPL-3.0";
 
 // Official unique Plugin IDs assigned on Maxon PluginCafe to 白岛主很优秀:
