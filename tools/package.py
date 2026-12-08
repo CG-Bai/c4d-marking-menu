@@ -1,4 +1,4 @@
-"""Package GPL-3.0 release archives (Windows installer EXE + 2023-2027 binary ZIP + source ZIP)."""
+"""Package release archives (Windows installer EXE + 2023-2027 binary ZIP)."""
 from pathlib import Path
 import argparse
 import hashlib
@@ -25,10 +25,6 @@ RELEASES = [
     {"year": 2025, "folder": "2025", "minimum": "2025.0.1", "abi": 2025000, "compatible": [2025]},
     {"year": 2026, "folder": "2026-2027", "minimum": "2026.0.0", "abi": 2026000, "compatible": [2026, 2027]},
 ]
-
-license_file = ROOT / "LICENSE"
-if not license_file.is_file():
-    raise SystemExit("GPL-3.0 LICENSE file is missing at repository root.")
 
 if DIST.exists():
     shutil.rmtree(DIST)
@@ -59,7 +55,6 @@ for item in RELEASES:
         "sha256": hashlib.sha256(built.read_bytes()).hexdigest(),
     })
 
-shutil.copy2(license_file, OUTPUT / "LICENSE")
 shutil.copy2(ROOT / "README.md", OUTPUT / "README.md")
 shutil.copytree(ROOT / "docs", OUTPUT / "docs")
 defaults = ROOT / "assets/default-configuration.c4dmenu"
@@ -103,24 +98,7 @@ with zipfile.ZipFile(binary_archive, "w", zipfile.ZIP_DEFLATED) as z:
         if path.is_file():
             z.write(path, path.relative_to(OUTPUT))
 
-# GPL-3.0 Section 6: provide Complete Corresponding Source archive alongside the binary ZIP.
-source_archive = DIST / f"{PACKAGE_STEM}-Source-GPLv3.zip"
-source_paths = [
-    ROOT / ".gitignore",
-    ROOT / "LICENSE",
-    ROOT / "README.md",
-]
-for directory in ("assets", "docs", "installer", "plugins", "tests", "tools"):
-    for path in sorted((ROOT / directory).rglob("*")):
-        if path.is_file() and "__pycache__" not in path.parts:
-            source_paths.append(path)
-
-with zipfile.ZipFile(source_archive, "w", zipfile.ZIP_DEFLATED) as z:
-    for path in source_paths:
-        z.write(path, Path(f"{PACKAGE_STEM}-Source") / path.relative_to(ROOT))
-
 if installer_exe_dest is not None:
     print(f"Installer EXE:  {installer_exe_dest}")
 print(f"Binary package: {binary_archive}")
-print(f"Source package: {source_archive}")
 print(json.dumps(manifest, indent=2))
