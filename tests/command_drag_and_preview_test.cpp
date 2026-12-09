@@ -3,6 +3,7 @@
 #include "../plugins/c4d_marking_menu/source/mode_edit_logic.h"
 #include "../plugins/c4d_marking_menu/source/button_function_clipboard.h"
 #include "../plugins/c4d_marking_menu/source/trigger_binding.h"
+#include "../plugins/c4d_marking_menu/source/native_mouse_hook.h"
 #include <cstdint>
 #include <cstdio>
 #include <set>
@@ -229,6 +230,51 @@ int main()
         check(marking::ComputeLowerDropIndex(geom, 155.0) == 0, "inside first returns 0");
         check(marking::ComputeLowerDropIndex(geom, 185.0) == 1, "inside second returns 1");
         check(marking::ComputeLowerDropIndex(geom, 300.0) == 1, "below last clamps to N-1");
+    }
+
+    // 8. Native Win32 MMB / X1 / X2 message decoding and keyboard+mouse trigger matching
+    {
+        marking::DecodedNativeMouseEvent ev{};
+        check(marking::DecodeExtraMouseMessage(marking::kWmMButtonDown, 0, ev) &&
+              ev.mouse == marking::kMouseMiddle && ev.vk == marking::kVkMouseMiddle && ev.isDown,
+              "decode WM_MBUTTONDOWN");
+        check(marking::DecodeExtraMouseMessage(marking::kWmMButtonDblClk, 0, ev) &&
+              ev.mouse == marking::kMouseMiddle && ev.isDown,
+              "decode WM_MBUTTONDBLCLK");
+        check(marking::DecodeExtraMouseMessage(marking::kWmMButtonUp, 0, ev) &&
+              ev.mouse == marking::kMouseMiddle && !ev.isDown,
+              "decode WM_MBUTTONUP");
+        check(marking::DecodeExtraMouseMessage(marking::kWmXButtonDown, static_cast<uintptr_t>(marking::kXButton1Flag) << 16, ev) &&
+              ev.mouse == marking::kMouseX1 && ev.vk == marking::kVkMouseX1 && ev.isDown,
+              "decode WM_XBUTTONDOWN X1");
+        check(marking::DecodeExtraMouseMessage(marking::kWmXButtonDblClk, static_cast<uintptr_t>(marking::kXButton2Flag) << 16, ev) &&
+              ev.mouse == marking::kMouseX2 && ev.vk == marking::kVkMouseX2 && ev.isDown,
+              "decode WM_XBUTTONDBLCLK X2");
+        check(marking::DecodeExtraMouseMessage(marking::kWmXButtonUp, static_cast<uintptr_t>(marking::kXButton2Flag) << 16, ev) &&
+              ev.mouse == marking::kMouseX2 && !ev.isDown,
+              "decode WM_XBUTTONUP X2");
+        check(!marking::DecodeExtraMouseMessage(0x0204u /* WM_RBUTTONDOWN */, 0, ev),
+              "ignore WM_RBUTTONDOWN in extra mouse hook");
+
+        const std::vector<marking::TriggerBinding> triggers = {
+            {marking::kMouseRight, marking::kModNone, 0},
+            {marking::kMouseMiddle, marking::kModNone, 'X'},
+            {marking::kMouseX1, marking::kModNone, 'Z'},
+            {marking::kMouseX2, marking::kModCtrl, 'Q'}
+        };
+        const std::vector<bool> enabled = {true, true, true, true};
+        auto noKeys = [](int) { return false; };
+        check(marking::FindBestTriggerMatch(triggers, enabled, marking::kMouseMiddle, marking::kModNone, noKeys) == -1,
+              "plain MMB passes through when only X+MMB is bound");
+        check(marking::FindBestTriggerMatch(triggers, enabled, marking::kMouseMiddle, marking::kModNone,
+              [](int vk) { return vk == 'X'; }) == 1,
+              "X+MMB matches shortcut 1");
+        check(marking::FindBestTriggerMatch(triggers, enabled, marking::kMouseX1, marking::kModNone,
+              [](int vk) { return vk == 'Z'; }) == 2,
+              "Z+X1 matches shortcut 2");
+        check(marking::FindBestTriggerMatch(triggers, enabled, marking::kMouseX2, marking::kModCtrl,
+              [](int vk) { return vk == 'Q'; }) == 3,
+              "Ctrl+Q+X2 matches shortcut 3");
     }
 
     if (failures)

@@ -13,16 +13,37 @@
 #include "menu_graphics.h"
 #include "submenu_layout.h"
 #include "native_overlay.h"
+#include "native_mouse_hook.h"
 #include <array>
+#include <cwchar>
 
 using namespace cinema;
 namespace marking
 {
 struct PendingCommand { Int32 action = 0, subId = 0; BaseDocument* document = nullptr; };
+struct PendingNativeTrigger
+{
+    Bool active = false;
+    int mouse = -1;
+    int vk = 0;
+    Int32 profile = -1;
+    Int32 mode = 0;
+    double originX = 0;
+    double originY = 0;
+    BaseDocument* document = nullptr;
+    BaseDraw* view = nullptr;
+    HWND hwnd = nullptr;
+};
 Settings* g_settings = nullptr;
 InputStatus* g_inputStatus = nullptr;
 ButtonFunctionClipboard<Slot>* g_buttonClipboard = nullptr;
 PendingCommand g_pending;
+PendingNativeTrigger g_nativeTrigger;
+HHOOK g_mouseHook = nullptr;
+Bool g_nativeDragActive = false;
+int g_swallowUpMouse = -1;
+UInt32 g_swallowUpDeadline = 0;
+std::vector<HWND> g_viewportHwnds;
 Bool g_previewActive = false;
 UInt32 g_previewEnd = 0;
 BaseDocument* g_previewDocument = nullptr;
@@ -30,6 +51,87 @@ BaseDocument* g_previewDocument = nullptr;
 inline bool IsVirtualKeyDown(int vk)
 {
     return vk > 0 && (GetAsyncKeyState(vk) & 0x8000) != 0;
+}
+
+inline int ActiveModifiersWin32()
+{
+    return ((GetAsyncKeyState(VK_CONTROL) & 0x8000) ? kModCtrl : 0) |
+        ((GetAsyncKeyState(VK_SHIFT) & 0x8000) ? kModShift : 0) |
+        ((GetAsyncKeyState(VK_MENU) & 0x8000) ? kModAlt : 0);
+}
+
+inline void RegisterViewportHwnd(HWND hwnd)
+{
+    if (!hwnd || !IsWindow(hwnd)) return;
+    g_viewportHwnds.erase(
+        std::remove_if(g_viewportHwnds.begin(), g_viewportHwnds.end(), [](HWND h) { return !h || !IsWindow(h); }),
+        g_viewportHwnds.end());
+    if (std::find(g_viewportHwnds.begin(), g_viewportHwnds.end(), hwnd) == g_viewportHwnds.end())
+    {
+        if (g_viewportHwnds.size() >= 32) g_viewportHwnds.erase(g_viewportHwnds.begin());
+        g_viewportHwnds.push_back(hwnd);
+    }
+}
+
+inline bool IsKnownViewportHwnd(HWND hwnd)
+{
+    return hwnd && std::find(g_viewportHwnds.begin(), g_viewportHwnds.end(), hwnd) != g_viewportHwnds.end();
+}
+
+inline void RecordViewportHwndAtCursor()
+{
+    POINT pt{};
+    if (GetCursorPos(&pt))
+    {
+        if (HWND h = WindowFromPoint(pt)) RegisterViewportHwnd(h);
+    }
+}
+
+inline BaseDraw* FindViewportAtPoint(BaseDocument* doc, POINT pt)
+{
+    if (!doc) return nullptr;
+    const double px = static_cast<double>(pt.x);
+    const double py = static_cast<double>(pt.y);
+    if (BaseDraw* active = doc->GetActiveBaseDraw())
+    {
+        ButtonRect vr{};
+        if (ViewportScreenRect(active, vr) && vr.width > 16.0 && vr.height > 16.0 && vr.Contains(px, py))
+            return active;
+    }
+    const Int32 count = doc->GetBaseDrawCount();
+    for (Int32 i = 0; i < count; ++i)
+    {
+        BaseDraw* bd = doc->GetBaseDraw(i);
+        if (!bd) continue;
+        ButtonRect vr{};
+        if (ViewportScreenRect(bd, vr) && vr.width > 16.0 && vr.height > 16.0 && vr.Contains(px, py))
+            return bd;
+    }
+    return nullptr;
+}
+
+inline BaseDraw* FindViewportForNativeClick(BaseDocument* doc, HWND msgHwnd, POINT pt)
+{
+    if (!doc || !msgHwnd || !IsWindow(msgHwnd) || !HostInForeground()) return nullptr;
+    wchar_t cls[64] = {};
+    if (GetClassNameW(msgHwnd, cls, 64) > 0)
+    {
+        if (std::wcscmp(cls, L"#32768") == 0 || std::wcscmp(cls, L"#32770") == 0 ||
+            std::wcscmp(cls, L"Baibai.Cinema4D.MarkingMenuOverlay.015") == 0)
+            return nullptr;
+    }
+    BaseDraw* hitBd = FindViewportAtPoint(doc, pt);
+    if (IsKnownViewportHwnd(msgHwnd))
+    {
+        HWND atPt = WindowFromPoint(pt);
+        if (atPt && atPt != msgHwnd && !IsKnownViewportHwnd(atPt)) return nullptr;
+        return hitBd ? hitBd : doc->GetActiveBaseDraw();
+    }
+    if (!hitBd) return nullptr;
+    if (WindowFromPoint(pt) != msgHwnd) return nullptr;
+    HWND root = GetAncestor(msgHwnd, GA_ROOT);
+    if (!root || GetWindow(root, GW_OWNER) != nullptr) return nullptr;
+    return hitBd;
 }
 
 void InputResult(const Char* zh, const Char* en)
@@ -400,6 +502,7 @@ public:
 
     Bool OnMouseInput(BaseSceneHook*, BaseDocument* doc, BaseDraw* bd, EditorWindow* win, const BaseContainer& msg)
     {
+        RecordViewportHwndAtCursor();
         const Int32 channel = msg.GetInt32(BFM_INPUT_CHANNEL);
         if (_preview && (channel == BFM_INPUT_MOUSELEFT || channel == BFM_INPUT_MOUSERIGHT ||
             channel == BFM_INPUT_MOUSEMIDDLE || channel == BFM_INPUT_MOUSEX1 || channel == BFM_INPUT_MOUSEX2))
@@ -415,6 +518,7 @@ public:
             case BFM_INPUT_MOUSEX2: activeMouse = kMouseX2; dragKey = KEY_MX2; break;
             default: return false;
         }
+        if (g_nativeDragActive) return true;
         if (g_inputStatus) ++g_inputStatus->rightClicks;
         if (!g_settings || !g_settings->enabled || !doc || !bd || !win || !g_inputStatus)
         { InputResult("菜单未启用", "Menu disabled"); return false; }
@@ -532,9 +636,214 @@ public:
         SpecialEventAdd(kDispatcherId);
         return true;
     }
+
+    // Handles MMB / Mouse X1 / Mouse X2 viewport triggers captured via Win32 WH_GETMESSAGE,
+    // because Cinema 4D's SceneHookData::MouseInput does not dispatch MMB or X1/X2 events.
+    void RunNativeMouseSession(const PendingNativeTrigger& trig)
+    {
+        if (!g_settings || !g_settings->enabled || !trig.document || trig.document != GetActiveDocument() || !trig.view)
+            return;
+
+        if (g_inputStatus) ++g_inputStatus->rightClicks;
+        InputResult("已捕获快捷触发", "Shortcut captured");
+        StopPreview();
+
+        if (!ConfigureScreen(trig.view, trig.originX, trig.originY))
+        {
+            InputResult("浮层不可用：保留原生行为", "Overlay unavailable: Native behavior");
+            return;
+        }
+
+        const Settings settings = *g_settings;
+        const UInt64 revision = g_settingsRevision;
+        _preview = false;
+        g_previewActive = false;
+        _dx = _dy = 0;
+        _hit = MenuSelection();
+        _view = trig.view;
+        _visible = false;
+
+        Bool prepared = false;
+        const auto ensurePrepared = [&]() {
+            if (!prepared) { Prepare(settings, trig.profile, trig.mode, revision); prepared = true; }
+        };
+        if (settings.delay == 0)
+        {
+            ensurePrepared();
+            _visible = true;
+            PaintOverlay();
+        }
+
+        HWND captureWnd = (trig.hwnd && IsWindow(trig.hwnd)) ? trig.hwnd : nullptr;
+        if (captureWnd) SetCapture(captureWnd);
+
+        Bool crossed = false, cancelled = false, sawReleaseMsg = false;
+        double lastX = _originX, lastY = _originY;
+        const UInt32 start = static_cast<UInt32>(GeGetTimer());
+
+        while (!cancelled && !sawReleaseMsg && IsVirtualKeyDown(trig.vk))
+        {
+            MSG queued{};
+            while (PeekMessageW(&queued, nullptr, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE))
+            {
+                DecodedNativeMouseEvent ev{};
+                if (DecodeExtraMouseMessage(queued.message, static_cast<uintptr_t>(queued.wParam), ev) &&
+                    !ev.isDown && ev.mouse == trig.mouse)
+                {
+                    sawReleaseMsg = true;
+                    g_swallowUpMouse = -1;
+                }
+            }
+            if (IsVirtualKeyDown(VK_ESCAPE) || !HostInForeground() || _displayFailed)
+            {
+                cancelled = true;
+                break;
+            }
+            double pointerX = lastX, pointerY = lastY;
+            ScreenPointer(pointerX, pointerY);
+            if (!crossed && CrossedThreshold((pointerX - _originX) / _dpiScale, (pointerY - _originY) / _dpiScale, 10))
+                crossed = true;
+
+            const Bool show = crossed || static_cast<UInt32>(GeGetTimer()) - start >= static_cast<UInt32>(settings.delay);
+            if (show)
+            {
+                ensurePrepared();
+                _dx = (pointerX - _placement.x) / _placement.scale;
+                _dy = (pointerY - _placement.y) / _placement.scale;
+                const Bool changed = crossed ? UpdateSelection(_dx, _dy) : false;
+                if (!_visible || changed) { _visible = true; PaintOverlay(); }
+            }
+
+            if (pointerX == lastX && pointerY == lastY) GeSleep(6);
+            lastX = pointerX;
+            lastY = pointerY;
+        }
+
+        if (captureWnd && GetCapture() == captureWnd) ReleaseCapture();
+
+        // Drain any immediately queued release message for this button so C4D never receives an orphan UP.
+        MSG drain{};
+        while (PeekMessageW(&drain, nullptr, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE))
+        {
+            DecodedNativeMouseEvent ev{};
+            if (DecodeExtraMouseMessage(drain.message, static_cast<uintptr_t>(drain.wParam), ev) &&
+                !ev.isDown && ev.mouse == trig.mouse)
+            {
+                sawReleaseMsg = true;
+                g_swallowUpMouse = -1;
+            }
+        }
+        if (!sawReleaseMsg && g_swallowUpMouse == trig.mouse)
+            g_swallowUpDeadline = static_cast<UInt32>(GeGetTimer()) + 500;
+
+        double finalX = _originX, finalY = _originY;
+        if (ScreenPointer(finalX, finalY) && !crossed &&
+            CrossedThreshold((finalX - _originX) / _dpiScale, (finalY - _originY) / _dpiScale, 10))
+        {
+            crossed = true;
+        }
+        if (crossed && !cancelled)
+        {
+            ensurePrepared();
+            ReadPointer(finalX, finalY);
+            UpdateSelection(_dx, _dy);
+        }
+        _visible = false;
+        _view = nullptr;
+        _overlay.Hide();
+
+        if (cancelled || _displayFailed)
+        {
+            ClearPopup();
+            InputResult("已取消", "Cancelled");
+            return;
+        }
+        if (!crossed)
+        {
+            ClearPopup();
+            InputResult("中心取消", "Cancelled at center");
+            return;
+        }
+        const Slot* command = SelectedCommand();
+        const Bool unavailable = Unavailable();
+        Int32 chosenAction = 0, chosenSubId = 0;
+        if (command) { chosenAction = command->action; chosenSubId = command->subId; }
+        ClearPopup();
+        if (!command)
+        {
+            if (unavailable) InputResult("当前功能不可用", "Command unavailable");
+            else InputResult("已取消", "Cancelled");
+            return;
+        }
+        g_pending.action = chosenAction;
+        g_pending.subId = chosenSubId;
+        g_pending.document = trig.document;
+    }
 };
 
 MenuSession* g_session = nullptr;
+
+LRESULT CALLBACK ViewportMouseGetMsgProc(int code, WPARAM wParam, LPARAM lParam)
+{
+    if (code == HC_ACTION && wParam == PM_REMOVE && lParam != 0 && GeIsMainThread())
+    {
+        MSG* msg = reinterpret_cast<MSG*>(lParam);
+        DecodedNativeMouseEvent ev{};
+        if (DecodeExtraMouseMessage(msg->message, static_cast<uintptr_t>(msg->wParam), ev))
+        {
+            if (!ev.isDown)
+            {
+                if (!g_nativeDragActive && g_swallowUpMouse == ev.mouse)
+                {
+                    if (static_cast<Int32>(static_cast<UInt32>(GeGetTimer()) - g_swallowUpDeadline) < 0)
+                        msg->message = WM_NULL;
+                    g_swallowUpMouse = -1;
+                }
+            }
+            else if (!g_nativeDragActive && !g_nativeTrigger.active && g_settings && g_settings->enabled && g_session)
+            {
+                if (g_previewActive) StopPreview();
+                BaseDocument* doc = GetActiveDocument();
+                if (doc)
+                {
+                    const Int32 mode = DocumentMode(doc);
+                    const int activeMods = ActiveModifiersWin32();
+                    std::vector<TriggerBinding> triggers;
+                    std::vector<bool> enabled;
+                    triggers.reserve(g_settings->shortcutSets.size());
+                    enabled.reserve(g_settings->shortcutSets.size());
+                    for (const auto& set : g_settings->shortcutSets)
+                    {
+                        triggers.push_back(set.trigger);
+                        enabled.push_back(set.modes[mode].enabled != 0);
+                    }
+                    const Int32 profile = FindBestTriggerMatch(triggers, enabled, ev.mouse, activeMods, IsVirtualKeyDown);
+                    if (profile >= 0)
+                    {
+                        POINT pt = msg->pt;
+                        GetCursorPos(&pt);
+                        if (BaseDraw* hitBd = FindViewportForNativeClick(doc, msg->hwnd, pt))
+                        {
+                            msg->message = WM_NULL;
+                            g_swallowUpMouse = ev.mouse;
+                            g_swallowUpDeadline = static_cast<UInt32>(GeGetTimer()) + 30000;
+                            g_nativeTrigger = {true, ev.mouse, ev.vk, profile, mode,
+                                static_cast<double>(pt.x), static_cast<double>(pt.y), doc, hitBd, msg->hwnd};
+                            SpecialEventAdd(kDispatcherId);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return CallNextHookEx(g_mouseHook, code, wParam, lParam);
+}
+
+inline void EnsureMouseHookInstalled()
+{
+    if (!g_mouseHook && GeIsMainThread())
+        g_mouseHook = SetWindowsHookExW(WH_GETMESSAGE, &ViewportMouseGetMsgProc, nullptr, GetCurrentThreadId());
+}
 
 class Dispatcher : public MessageData
 {
@@ -552,7 +861,16 @@ public:
                 StopPreview();
             }
         }
-        if (id != kDispatcherId || !g_pending.action) return true;
+        if (id != kDispatcherId) return true;
+        if (g_nativeTrigger.active && g_session && !g_nativeDragActive)
+        {
+            const PendingNativeTrigger trig = g_nativeTrigger;
+            g_nativeTrigger = PendingNativeTrigger();
+            g_nativeDragActive = true;
+            g_session->RunNativeMouseSession(trig);
+            g_nativeDragActive = false;
+        }
+        if (!g_pending.action) return true;
         const PendingCommand pending = g_pending; g_pending = PendingCommand();
         BaseDocument* doc = GetActiveDocument();
         if (!doc || doc != pending.document) return true;
@@ -576,8 +894,15 @@ class MarkingSceneHook : public SceneHookData
 {
 public:
     static NodeData* Alloc() { return NewObjClear(MarkingSceneHook); }
+    Bool GetCursorInfo(BaseSceneHook* node, BaseDocument* doc, BaseDraw* bd, Float x, Float y, BaseContainer& bc) override
+    {
+        EnsureMouseHookInstalled();
+        RecordViewportHwndAtCursor();
+        return SceneHookData::GetCursorInfo(node, doc, bd, x, y, bc);
+    }
     Bool MouseInput(BaseSceneHook* node, BaseDocument* doc, BaseDraw* bd, EditorWindow* win, const BaseContainer& msg) override
     {
+        EnsureMouseHookInstalled();
         if (g_session && g_session->OnMouseInput(node, doc, bd, win, msg)) return true;
         return SceneHookData::MouseInput(node, doc, bd, win, msg);
     }
@@ -615,6 +940,7 @@ Bool Register()
     if (!RegisterSceneHookPlugin(kSceneHookId, "C4D Marking Menu"_s, 0, MarkingSceneHook::Alloc, kInteractionPriority, 0)) return false;
     if (!RegisterCommandPlugin(kSettingsId, Text("右键滑动菜单 · 设置", "Marking Menu · Settings", g_settings->language), 0, nullptr,
         Text("配置右键快捷菜单", "Configure viewport marking menus", g_settings->language), NewObjClear(SettingsCommand))) return false;
+    EnsureMouseHookInstalled();
     GePrint(String("[C4D Marking Menu] v") + String(kPluginVersion) + String(" (") + String(kPluginLicense) +
         String(") loaded — Plugin IDs ") + String::IntToString(kSettingsId) + String("/") +
         String::IntToString(kSceneHookId) + String("/") + String::IntToString(kDispatcherId) +
@@ -626,6 +952,15 @@ Bool Register()
 Bool MARKING_CINEMA_SCOPE PluginStart() { return marking::Register(); }
 void MARKING_CINEMA_SCOPE PluginEnd()
 {
+    if (marking::g_mouseHook)
+    {
+        UnhookWindowsHookEx(marking::g_mouseHook);
+        marking::g_mouseHook = nullptr;
+    }
+    marking::g_nativeTrigger = marking::PendingNativeTrigger();
+    marking::g_nativeDragActive = false;
+    marking::g_swallowUpMouse = -1;
+    marking::g_viewportHwnds.clear();
     marking::StopPreview();
     marking::g_pending = marking::PendingCommand();
     DeleteObj(marking::g_session);

@@ -91,6 +91,62 @@ public:
     }
 };
 
+class HoldKeyStatusArea : public ui::InteractiveArea
+{
+    Int32 _selectedVk = 0;
+    Int32 _language = 0;
+
+public:
+    void Sync(Int32 selectedVk, Int32 language)
+    {
+        _selectedVk = ValidHoldKeyVk(selectedVk) ? selectedVk : 0;
+        _language = language;
+    }
+
+    Bool GetMinSize(Int32& w, Int32& h) override { w = 240; h = 28; return true; }
+
+    void DrawMsg(Int32 x1, Int32 y1, Int32 x2, Int32 y2, const BaseContainer&) override
+    {
+        OffScreenOn(); SetClippingRegion(x1, y1, x2, y2);
+        ResetHits();
+        const Int32 W = GetWidth(), H = GetHeight();
+        DrawSetPen(ui::kCard); DrawRectangle(0, 0, W, H);
+
+        const Int32 pillH = 24;
+        const Int32 pillY = (H - pillH) / 2;
+        Int32 clearX = 0;
+
+        if (_selectedVk != 0)
+        {
+            const String keyText = String(HoldKeyLabel(_selectedVk));
+            DrawSetFont(FONT_BOLD);
+            const Int32 keyW = Max(34, DrawGetTextWidth(keyText) + 20);
+            ui::DrawPill(*this, 0, pillY, keyW, pillH, 5.0, keyText, ui::kPrimaryFill, ui::kPrimaryBorder, ui::kText, true);
+            clearX = keyW + 10;
+        }
+        else
+        {
+            const String noneText = Text("无（不要求按住键盘键）", "None (no hold key)", _language);
+            DrawSetFont(FONT_STANDARD);
+            const Int32 noneW = Min(Max(60, W - 76), DrawGetTextWidth(noneText) + 4);
+            ui::DrawLabel(*this, noneText, 0, H / 2, noneW, ui::kTextMuted, false);
+            clearX = noneW + 10;
+        }
+
+        const String clearText = Text("清除", "Clear", _language);
+        DrawSetFont(FONT_STANDARD);
+        const Int32 clearW = Max(56, DrawGetTextWidth(clearText) + 22);
+        if (clearX + clearW > W) clearX = Max(0, W - clearW);
+        const Bool enabled = (_selectedVk != 0);
+        const Bool hov = enabled && IsHovered(1, 0);
+        const Vector fill = !enabled ? ui::kSurface : (hov ? ui::kCardHover : ui::kSurface);
+        const Vector border = !enabled ? ui::kBorder : (hov ? ui::kBorderLight : ui::kBorder);
+        const Vector fg = !enabled ? ui::kTextDim : (hov ? ui::kText : ui::kTextMuted);
+        ui::DrawPill(*this, clearX, pillY, clearW, pillH, 5.0, clearText, fill, border, fg, false);
+        AddHit(clearX, pillY, clearW, pillH, 1, 0, enabled);
+    }
+};
+
 class TriggerDialog : public AsyncDialog
 {
     enum
@@ -110,6 +166,7 @@ class TriggerDialog : public AsyncDialog
     Bool _capturing = false;
 
     ui::DialogHeaderArea _header;
+    HoldKeyStatusArea _holdKeyStatus;
     ui::ActionStripArea _captureStrip;
     HoldKeyGridArea _holdKeyGrid;
     ui::DialogFooterArea _footer;
@@ -142,10 +199,8 @@ class TriggerDialog : public AsyncDialog
         _header.Sync(title, T("支持自定义按住键、修饰键与鼠标侧键（X1 / X2）", "Supports custom hold keys, modifiers, and side mouse buttons (X1 / X2)"), trig);
         _header.Redraw();
 
-        const String keyLabel = _trigger.holdKeyVk == 0
-            ? T("无（不要求按住键盘键）", "None (no hold key)")
-            : String(HoldKeyLabel(_trigger.holdKeyVk));
-        SetString(TD_HOLDKEY_LABEL, keyLabel);
+        _holdKeyStatus.Sync(_trigger.holdKeyVk, _language);
+        _holdKeyStatus.Redraw();
 
         _holdKeyGrid.Sync(_trigger.holdKeyVk, _language);
         _holdKeyGrid.Redraw();
@@ -216,6 +271,15 @@ public:
           _accent(UiColor(source.accent)), _others(otherTriggers), _language(language), _creating(creating)
     {
         DialogLanguage(language);
+        _holdKeyStatus.SetClickHandler([this](Int32 action, Int32)
+        {
+            if (action == 1)
+            {
+                _trigger.holdKeyVk = 0;
+                if (_capturing) StopCapture();
+                else UpdateSummary();
+            }
+        });
         _holdKeyGrid.SetClickHandler([this](Int32, Int32 vk)
         {
             _trigger.holdKeyVk = ValidHoldKeyVk(vk) ? vk : 0;
@@ -295,7 +359,8 @@ public:
         GroupEnd();
 
         AddStaticText(0, BFH_LEFT | BFV_CENTER, 0, 0, T("按住键盘键", "Hold Keyboard Key"), 0);
-        AddStaticText(TD_HOLDKEY_LABEL, BFH_SCALEFIT | BFV_CENTER, 0, 0, String(), BORDER_WITH_TITLE_BOLD);
+        AddUserArea(TD_HOLDKEY_LABEL, BFH_SCALEFIT | BFV_CENTER, 0, SizePix(28));
+        AttachUserArea(_holdKeyStatus, TD_HOLDKEY_LABEL);
 
         AddStaticText(0, BFH_LEFT | BFV_CENTER, 0, 0, T("快捷录入", "Quick Capture"), 0);
         AddUserArea(TD_KEY_ROW, BFH_SCALEFIT | BFV_CENTER, 0, SizePix(34));
@@ -332,6 +397,7 @@ public:
 
     void Timer(const BaseContainer&) override
     {
+        _holdKeyStatus.ClearStaleHover();
         _holdKeyGrid.ClearStaleHover();
         _captureStrip.ClearStaleHover();
         _footer.ClearStaleHover();
