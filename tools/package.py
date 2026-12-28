@@ -56,6 +56,8 @@ for item in RELEASES:
     })
 
 shutil.copy2(ROOT / "README.md", OUTPUT / "README.md")
+if (ROOT / "README_EN.md").is_file():
+    shutil.copy2(ROOT / "README_EN.md", OUTPUT / "README_EN.md")
 shutil.copytree(ROOT / "docs", OUTPUT / "docs")
 defaults = ROOT / "assets/default-configuration.c4dmenu"
 if not defaults.is_file():

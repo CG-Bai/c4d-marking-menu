@@ -1318,11 +1318,7 @@ public:
             {
                 g_startupUpdateScheduled = false;
                 if (g_settings && g_settings->autoCheckUpdate)
-                {
-                    const int64_t now = CurrentUnixEpochSeconds();
-                    if (now - g_settings->lastUpdateCheckEpoch >= kAutoUpdateIntervalSeconds)
-                        TriggerUpdateCheck(false);
-                }
+                    TriggerUpdateCheck(false);
             }
         }
         if (id != kDispatcherId) return true;

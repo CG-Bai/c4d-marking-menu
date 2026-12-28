@@ -29,7 +29,7 @@ A Maya-style marking menu plugin built for Cinema 4D. Hold and flick your mouse 
 - **All-Command Search & Native Categories**: Pick from built-in C4D categories (Edit Modes, Spline, Mesh, Generator, Deformer, Field, Tags, Modeling Tools, MoGraph, etc.), search all built-in and third-party plugin commands with relevance ranking, or bind directly by Command ID / Sub-ID.
 - **Appearance Customization & Bilingual UI**: Customize menu radius, cancel zone, display delay, corner radius, button size, font size, native C4D icon scale, background transparency, and color themes (both global defaults and per-button overrides). Full **Chinese / English** localization with automatic Cinema 4D language detection.
 - **Cross-Panel Transparent Overlay & High-DPI Support**: Independent transparent overlay renders cleanly across panel borders without clipping and automatically shifts away from screen edges. Fully adapted for Windows 125%–200% High-DPI scaling and multi-monitor setups.
-- **Ready Out of the Box, Portable Backups & Update Checker**: Includes a built-in default configuration ready for immediate use. Export and import `.c4dmenu` files containing all windows, shortcut sets, 4-mode menus, styles, and primary/submenu presets (also includes `Default-Configuration.c4dmenu`). Built-in GitHub update checker supports silent 24-hour startup checks and manual checks with in-app release notes and direct download links.
+- **Ready Out of the Box, Portable Backups & Update Checker**: Includes a built-in default configuration ready for immediate use. Export and import `.c4dmenu` files containing all windows, shortcut sets, 4-mode menus, styles, and primary/submenu presets (also includes `Default-Configuration.c4dmenu`). Built-in GitHub update checker supports silent checks on each Cinema 4D startup and manual checks with in-app release notes and direct download links.
 
 ---
 
@@ -43,14 +43,14 @@ Download the latest release from the [**Releases**](https://github.com/CG-Bai/c4
   <img src="image/image%20(8).png" width="800" alt="C4D Marking Menu Installer" />
 </p>
 
-1. Download and double-click **`C4D-Marking-Menu-2023-2027-v0.23.0-Setup.exe`** (click "Yes" on the UAC prompt to allow administrator permissions).
+1. Download and double-click **`C4D-Marking-Menu-2023-2027-v0.23.1-Setup.exe`** (click "Yes" on the UAC prompt to allow administrator permissions).
 2. The installer automatically detects installed Cinema 4D 2023–2027 versions and paths (you can also add custom directories manually).
 3. Select the target versions and click **Install** (supports clean upgrades over older versions and one-click uninstall while keeping your personal menu settings intact).
 4. Launch Cinema 4D and open **Extensions → C4D Marking Menu · Settings** from the top menu bar.
 
 ### Option 2: Manual ZIP Installation
 
-1. Download **`C4D-Marking-Menu-2023-2027-v0.23.0.zip`**.
+1. Download **`C4D-Marking-Menu-2023-2027-v0.23.1.zip`**.
    > **Tip**: If Cinema 4D does not load the plugin after manual extraction, right-click the `.zip` file before extracting → **Properties** → check **Unblock** at the bottom → click OK, then extract again.
 2. Extract the archive and open the folder matching your Cinema 4D version:
    - **Cinema 4D 2023 / 2024 / 2025**: Open the corresponding `2023`, `2024`, or `2025` folder.

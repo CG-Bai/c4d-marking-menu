@@ -1173,7 +1173,7 @@ public:
             DrawLabel(*this, T("启动时自动检测更新", "Auto-Check Updates on Startup"), left + 16, y + 18, textMaxW, kText, true);
             const String sub = _updateStatus.IsPopulated()
                 ? _updateStatus
-                : T("每 24 小时后台静默检测一次 GitHub 新版本，不卡顿启动。", "Silently checks GitHub Releases every 24h in background without slowing startup.");
+                : T("每次启动 Cinema 4D 时后台静默检测 GitHub 新版本，不卡顿启动。", "Silently checks GitHub Releases on each Cinema 4D startup without slowing launch.");
             DrawLabel(*this, sub, left + 16, y + 37, textMaxW, _updateAvailable ? Vector(0.54, 0.76, 0.98) : kTextMuted, false);
 
             const Bool togHov = IsHovered(GEN_AUTO_UPDATE, 0);
