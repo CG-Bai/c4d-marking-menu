@@ -367,6 +367,7 @@ public:
     }
     Int32 Message(const BaseContainer& msg, BaseContainer& result) override
     {
+        TrackOwnWindowHandle();
         if (msg.GetId() == BFM_DRAGRECEIVE && _initialized)
         {
             if (msg.GetInt32(BFM_DRAG_ESC) || msg.GetInt32(BFM_DRAG_LOST))

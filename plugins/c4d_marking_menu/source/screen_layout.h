@@ -39,16 +39,19 @@ inline bool PlacementMoved(double x, double y, const ScreenPlacement& p)
     return std::abs(p.x - x) > 0.5 || std::abs(p.y - y) > 0.5 || std::abs(p.scale - 1) > 0.001;
 }
 // Long lower lists use another column before reducing the whole menu's scale.
-inline std::vector<ButtonRect> LowerButtonsOnScreen(const std::vector<MenuOffset>& sizes, double top, double availableHeight, int listGap = kListGap)
+inline std::vector<ButtonRect> LowerButtonsOnScreen(const std::vector<MenuOffset>& sizes, double top, double availableHeight, int listGap = kListGap, int requestedColumns = 1)
 {
     std::vector<ButtonRect> result;
     if (sizes.empty()) return result;
     int width = 1, height = 1;
     for (const auto& size : sizes) { width = std::max(width, size.x); height = std::max(height, size.y); }
-    const int rows = std::max(1, std::min(static_cast<int>(sizes.size()), static_cast<int>((availableHeight + listGap) / (height + listGap))));
-    const int columns = (static_cast<int>(sizes.size()) + rows - 1) / rows;
+    const int count = static_cast<int>(sizes.size());
+    const int minCols = std::clamp(requestedColumns, 1, std::min(4, count));
+    const int rows = std::max(1, std::min(count, static_cast<int>((availableHeight + listGap) / (height + listGap))));
+    const int overflowCols = (count + rows - 1) / rows;
+    const int columns = std::max(minCols, overflowCols);
     const double total = columns * width + (columns - 1) * listGap;
-    for (int i = 0; i < static_cast<int>(sizes.size()); ++i)
+    for (int i = 0; i < count; ++i)
         result.push_back({-total / 2 + (i % columns) * (width + listGap), top + (i / columns) * (height + listGap),
             static_cast<double>(width), static_cast<double>(height)});
     return result;

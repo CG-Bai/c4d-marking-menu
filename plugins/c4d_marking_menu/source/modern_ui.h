@@ -476,21 +476,20 @@ public:
 };
 
 // ===================== 1. Top Navigation Bar (C4D 2027 Neutral Charcoal) =====================
-enum TopBarAction { TOP_TAB = 1, TOP_TOGGLE_ENABLED, TOP_TOGGLE_KEEP_CLICK, TOP_LANG, TOP_HELP };
+enum TopBarAction { TOP_TAB = 1, TOP_TOGGLE_ENABLED, TOP_LANG };
 
 class TopNavBarArea : public InteractiveArea
 {
     Int32 _activeTab = 0;
     Int32 _language = 0;
     Bool _enabled = true;
-    Bool _keepClick = true;
     Int32 _presetCount = 0;
 
     String T(const Char* zh, const Char* en) const { return Text(zh, en, _language); }
 public:
-    void Sync(Int32 activeTab, Int32 language, Bool enabled, Bool keepClick, Int32 presetCount)
+    void Sync(Int32 activeTab, Int32 language, Bool enabled, Int32 presetCount)
     {
-        _activeTab = activeTab; _language = language; _enabled = enabled; _keepClick = keepClick; _presetCount = presetCount;
+        _activeTab = activeTab; _language = language; _enabled = enabled; _presetCount = presetCount;
     }
     Bool GetMinSize(Int32& w, Int32& h) override { w = 780; h = 48; return true; }
 
@@ -531,17 +530,10 @@ public:
             x += w + 8;
         }
 
-        // Right controls: Help icon, Language segmented control, Enable Plugin toggle, Native RMB toggle
+        // Right controls: Language segmented control, Enable Plugin toggle, Native RMB toggle
         Int32 rx = W - 14;
-        const Int32 helpW = 30;
-        rx -= helpW;
-        const Bool helpHover = IsHovered(TOP_HELP, 0);
-        DrawCard(*this, rx, 9, helpW, 30, 5.0, helpHover ? kCardHover : kCard, helpHover ? kBorderLight : kBorder);
-        DrawLabel(*this, "?"_s, rx + helpW / 2, 24, 24, helpHover ? kText : kTextMuted, true, DRAWTEXT_HALIGN_CENTER);
-        AddHit(rx, 9, helpW, 30, TOP_HELP, 0);
 
         // Segmented Language Control: Auto | 中 | EN
-        rx -= 8;
         const Int32 segW[3] = {46, 30, 32};
         const Int32 langTotal = segW[0] + segW[1] + segW[2] + 4;
         rx -= langTotal;
@@ -573,60 +565,211 @@ public:
             DrawPill(*this, rx, 9, stW, 30, 5.0, stText, fill, border, _enabled ? kText : kTextMuted, _enabled);
             AddHit(rx, 9, stW, 30, TOP_TOGGLE_ENABLED, 0);
         }
+    }
+};
 
-        // Toggle 2: Native RMB Context Menu (原生右键菜单: 开/关)
-        rx -= 8;
-        const String rmbText = _keepClick ? T("原生右键菜单: 开", "Native RMB: ON") : T("原生右键菜单: 关", "Native RMB: OFF");
-        DrawSetFont(FONT_STANDARD);
-        const Int32 rmbW = DrawGetTextWidth(rmbText) + 22;
-        rx -= rmbW;
-        if (rx > x + 10)
+// ===================== 1b. Column 1: Windows Sidebar (C4D 2027 Neutral Charcoal) =====================
+enum WindowSidebarAction { WIN_SELECT = 120, WIN_TOGGLE_ENABLE, WIN_TOGGLE_KEEP_CLICK, WIN_ADD, WIN_DELETE };
+
+class WindowSidebarArea : public InteractiveArea
+{
+    struct WinItem
+    {
+        Int32 bit = 0;
+        String name;
+        String countText;
+        Bool enabled = true;
+        Bool keepClick = true;
+    };
+    std::vector<WinItem> _items;
+    Int32 _selectedBit = kWinViewport;
+    Int32 _language = 0;
+    Int32 _scrollY = 0;
+    Bool _canAdd = true, _canDelete = false;
+
+    String T(const Char* zh, const Char* en) const { return Text(zh, en, _language); }
+public:
+    void Sync(const Settings& draft, Int32 selectedBit)
+    {
+        _language = draft.language;
+        _selectedBit = SingleWindowBit(selectedBit);
+        _items.clear();
+        for (Int32 i = 0; i < kTriggerWindowCount; ++i)
         {
-            const Bool hov = IsHovered(TOP_TOGGLE_KEEP_CLICK, 0);
-            const Vector fill = _keepClick ? (hov ? kActiveFillHover : kActiveFill) : (hov ? kCardHover : kCard);
-            const Vector border = _keepClick ? kActiveBorder : (hov ? kBorderLight : kBorder);
-            DrawPill(*this, rx, 9, rmbW, 30, 5.0, rmbText, fill, border, _keepClick ? kText : kTextMuted, _keepClick);
-            AddHit(rx, 9, rmbW, 30, TOP_TOGGLE_KEEP_CLICK, 0);
+            const Int32 bit = kTriggerWindowDefs[i].bit;
+            if ((draft.addedWindowsMask & bit) == 0) continue;
+            Int32 setCount = 0;
+            for (const auto& set : draft.shortcutSets)
+                if (SingleWindowBit(set.windowMask) == bit) ++setCount;
+            WinItem it;
+            it.bit = bit;
+            it.name = T(kTriggerWindowDefs[i].zh, kTriggerWindowDefs[i].en);
+            it.countText = String::IntToString(setCount) + T(" 组", setCount == 1 ? " set" : " sets");
+            it.enabled = (draft.windowMask & bit) != 0;
+            it.keepClick = KeepClickForWindow(draft, bit);
+            _items.push_back(std::move(it));
+        }
+        _canAdd = static_cast<Int32>(_items.size()) < kTriggerWindowCount;
+        _canDelete = static_cast<Int32>(_items.size()) > 1;
+        const Int32 maxScroll = Max(0, static_cast<Int32>(_items.size()) * 64 - 300);
+        _scrollY = ClampValue(_scrollY, 0, maxScroll);
+    }
+
+    void ScrollBy(Int32 delta)
+    {
+        const Int32 listH = Max(100, GetHeight() - 58);
+        const Int32 maxScroll = Max(0, static_cast<Int32>(_items.size()) * 64 - listH);
+        _scrollY = ClampValue(_scrollY - delta * 40, 0, maxScroll);
+        Redraw();
+    }
+
+    Bool GetMinSize(Int32& w, Int32& h) override { w = 175; h = 360; return true; }
+
+    void DrawMsg(Int32 x1, Int32 y1, Int32 x2, Int32 y2, const BaseContainer&) override
+    {
+        OffScreenOn(); SetClippingRegion(x1, y1, x2, y2);
+        ResetHits();
+        const Int32 W = GetWidth(), H = GetHeight();
+        DrawSetPen(kSurface); DrawRectangle(0, 0, W, H);
+
+        // Header (42px, aligned with Columns 2 & 3)
+        const Int32 headerH = 42;
+        const Int32 addW = 62;
+        const Int32 addX = W - addW - 10;
+        const String titleTxt = T("窗口", "WINDOWS");
+        DrawSetFont(FONT_BOLD);
+        const Int32 titleW = DrawGetTextWidth(titleTxt);
+        DrawLabel(*this, titleTxt, 12, headerH / 2, Max(48, addX - 18), kTextMuted, true);
+        const Int32 badgeX = 12 + titleW + 6;
+        if (badgeX + 24 < addX - 4)
+        {
+            const String cnt = String::IntToString(static_cast<Int32>(_items.size()));
+            DrawPill(*this, badgeX, 11, 24, 20, 4.0, cnt, kCard, kBorder, kTextMuted, false);
+        }
+
+        const Bool addHov = IsHovered(WIN_ADD, 0);
+        DrawPill(*this, addX, 8, addW, 26, 5.0, T("+ 添加", "+ Add"),
+            _canAdd ? (addHov ? kActiveFillHover : kActiveFill) : kCard,
+            _canAdd ? kActiveBorder : kBorder, _canAdd ? kText : kTextDim, true);
+        AddHit(addX, 8, addW, 26, WIN_ADD, 0, _canAdd);
+        DrawSetPen(kBorder); DrawLine(10, headerH, W - 11, headerH);
+
+        // Scrollable window list (uses full height — inline delete button per row)
+        const Int32 listTop = headerH + 8;
+        const Int32 listBottom = H - 8;
+        const Int32 rowH = 58, gap = 6;
+        const Int32 maxScroll = Max(0, static_cast<Int32>(_items.size()) * (rowH + gap) - (listBottom - listTop));
+        _scrollY = ClampValue(_scrollY, 0, maxScroll);
+
+        const Vector delHoverFill = Rgb(142, 52, 52);
+        const Vector delHoverBorder = Rgb(204, 86, 86);
+
+        for (Int32 idx = 0; idx < static_cast<Int32>(_items.size()); ++idx)
+        {
+            const Int32 ry = listTop + idx * (rowH + gap) - _scrollY;
+            if (ry + rowH < listTop || ry > listBottom) continue;
+            const auto& it = _items[idx];
+            const Bool sel = it.bit == _selectedBit;
+            const Bool hov = IsHovered(WIN_SELECT, it.bit);
+            const Bool togHov = IsHovered(WIN_TOGGLE_ENABLE, it.bit);
+            const Bool delHov = _canDelete && IsHovered(WIN_DELETE, it.bit);
+            const Bool rmbHov = IsHovered(WIN_TOGGLE_KEEP_CLICK, it.bit);
+            const Vector fill = sel ? kActiveFill : (hov ? kCardHover : kCard);
+            const Vector border = sel ? kActiveBorder : (hov ? kBorderLight : kBorder);
+            DrawCard(*this, 10, ry, W - 20, rowH, 5.0, fill, border);
+
+            if (sel) FillRoundedRect(*this, 13, ry + 10, 3, rowH - 20, 1.5, kDotOn);
+
+            // Top line: Window Name | [ON/OFF] [×]
+            const Int32 topY = ry + 7;
+            const Int32 delW = 22;
+            const Int32 delX = W - 16 - delW;
+            DrawPill(*this, delX, topY, delW, 20, 4.0, "×"_s,
+                !_canDelete ? kSurface : (delHov ? delHoverFill : (sel ? kSurface : kCanvas)),
+                !_canDelete ? kBorder : (delHov ? delHoverBorder : kBorder),
+                !_canDelete ? kTextDim : (delHov ? kText : kTextMuted), false);
+
+            const Int32 togW = Chinese(_language) ? 30 : 34;
+            const Int32 togX = delX - togW - 4;
+            const String togText = it.enabled ? T("开", "ON") : T("关", "OFF");
+            const Vector togFill = it.enabled ? (togHov ? kPrimaryFillHover : kPrimaryFill) : (togHov ? kCardHover : kSurface);
+            const Vector togBorder = it.enabled ? kActiveBorder : (togHov ? kBorderLight : kBorder);
+            const Vector togFg = it.enabled ? kText : kTextDim;
+            DrawPill(*this, togX, topY, togW, 20, 4.0, togText, togFill, togBorder, togFg, it.enabled);
+
+            const Int32 textX = sel ? 21 : 17;
+            const Int32 textMaxW = Max(28, togX - textX - 5);
+            DrawLabel(*this, it.name, textX, topY + 10, textMaxW, it.enabled ? kText : kTextMuted, sel);
+
+            // Bottom line: Shortcut set count | [Native RMB: ON/OFF]
+            const Int32 botY = ry + 32;
+            const String rmbText = it.keepClick ? T("原生右键: 开", "Native RMB: ON") : T("原生右键: 关", "Native RMB: OFF");
+            DrawSetFont(FONT_STANDARD);
+            const Int32 rmbW = Min(Max(76, DrawGetTextWidth(rmbText) + 14), Max(76, W - 46));
+            const Int32 rmbX = W - 16 - rmbW;
+            const Vector rmbFill = it.keepClick ? (rmbHov ? kActiveFillHover : (sel ? kSurface : kActiveFill)) : (rmbHov ? kCardHover : kSurface);
+            const Vector rmbBorder = it.keepClick ? kActiveBorder : (rmbHov ? kBorderLight : kBorder);
+            const Vector rmbFg = it.keepClick ? kText : (rmbHov ? kText : kTextDim);
+            DrawPill(*this, rmbX, botY, rmbW, 20, 4.0, rmbText, rmbFill, rmbBorder, rmbFg, it.keepClick);
+
+            const Int32 cntMaxW = Max(0, rmbX - textX - 6);
+            if (cntMaxW >= 24)
+                DrawLabel(*this, it.countText, textX, botY + 10, cntMaxW, sel ? kTextMuted : kTextDim, false);
+
+            AddHit(10, ry, W - 20, rowH, WIN_SELECT, it.bit, true, true);
+            AddHit(togX, topY, togW, 20, WIN_TOGGLE_ENABLE, it.bit, true, false);
+            AddHit(delX, topY, delW, 20, WIN_DELETE, it.bit, _canDelete, false);
+            AddHit(rmbX, botY, rmbW, 20, WIN_TOGGLE_KEEP_CLICK, it.bit, true, false);
         }
     }
 };
 
-// ===================== 2. Shortcut Sets Left Sidebar (C4D 2027 Neutral Charcoal) =====================
+// ===================== 2. Column 2: Shortcut Sets Sidebar (C4D 2027 Neutral Charcoal) =====================
 enum SidebarAction { SB_SELECT = 10, SB_TOGGLE_ENABLE, SB_ADD, SB_EDIT_TRIGGER, SB_DELETE };
 
 class ShortcutSidebarArea : public InteractiveArea
 {
     struct Item
     {
-        String title, trigger, countText;
+        Int32 realIndex = 0;
+        String title, subline, countText;
         Bool enabled = true;
         Bool mixedEnable = false;
     };
     std::vector<Item> _items;
-    Int32 _selected = 0;
+    Int32 _totalSetCount = 0;
+    Int32 _selected = -1;
+    Int32 _activeWindowBit = kWinViewport;
     Int32 _language = 0;
     Int32 _scrollY = 0;
-    Bool _canAdd = true, _canDelete = true;
+    Bool _canAdd = true, _canEdit = false, _canDelete = false;
 
     String T(const Char* zh, const Char* en) const { return Text(zh, en, _language); }
 public:
-    void Sync(const Settings& draft, const MenuEditBuffer& editing, Int32 selected, Int32 previewMode)
+    void Sync(const Settings& draft, const MenuEditBuffer& editing, Int32 activeWindowBit, Int32 selected, Int32 previewMode)
     {
         _language = draft.language;
+        _activeWindowBit = SingleWindowBit(activeWindowBit);
         _selected = selected;
-        _canAdd = static_cast<Int32>(draft.shortcutSets.size()) < kMaxShortcutSets;
-        _canDelete = draft.shortcutSets.size() > 1;
+        _totalSetCount = static_cast<Int32>(draft.shortcutSets.size());
+        _canAdd = _totalSetCount < kMaxShortcutSets;
         _items.clear();
-        for (Int32 i = 0; i < static_cast<Int32>(draft.shortcutSets.size()); ++i)
+        Int32 localIdx = 0;
+        Bool selectedInWindow = false;
+        for (Int32 i = 0; i < _totalSetCount; ++i)
         {
             const auto& set = draft.shortcutSets[i];
+            if (SingleWindowBit(set.windowMask) != _activeWindowBit) continue;
+            if (i == _selected) selectedInWindow = true;
+            ++localIdx;
             Item it;
+            it.realIndex = i;
             const String& custom = Chinese(_language) ? set.nameZh : set.nameEn;
             const String& fallback = Chinese(_language) ? set.nameEn : set.nameZh;
             const String customName = custom.IsPopulated() ? custom : fallback;
             const String trig = TriggerText(set.trigger, _language);
-            it.title = String::IntToString(i + 1) + String(". ") + (customName.IsPopulated() ? customName : trig);
-            it.trigger = customName.IsPopulated() ? trig : String();
+            it.title = String::IntToString(localIdx) + String(". ") + (customName.IsPopulated() ? customName : trig);
+            it.subline = customName.IsPopulated() ? trig : String();
             const Int32 refMode = editing.selected ? editing.FirstMode() : previewMode;
             const Profile& refMenu = editing.MenuAt(i, refMode);
             it.enabled = refMenu.enabled;
@@ -636,19 +779,21 @@ public:
             it.countText = String::IntToString(CountRadialMask(refMenu.radialMask)) + String("+") + String::IntToString(static_cast<Int32>(refMenu.extras.size()));
             _items.push_back(std::move(it));
         }
-        const Int32 maxScroll = Max(0, static_cast<Int32>(_items.size()) * 50 - 300);
+        _canEdit = selectedInWindow;
+        _canDelete = selectedInWindow && _totalSetCount > 1;
+        const Int32 maxScroll = Max(0, static_cast<Int32>(_items.size()) * 49 - 260);
         _scrollY = ClampValue(_scrollY, 0, maxScroll);
     }
 
     void ScrollBy(Int32 delta)
     {
-        const Int32 listH = Max(100, GetHeight() - 96);
-        const Int32 maxScroll = Max(0, static_cast<Int32>(_items.size()) * 50 - listH);
+        const Int32 listH = Max(100, GetHeight() - 128);
+        const Int32 maxScroll = Max(0, static_cast<Int32>(_items.size()) * 49 - listH);
         _scrollY = ClampValue(_scrollY - delta * 40, 0, maxScroll);
         Redraw();
     }
 
-    Bool GetMinSize(Int32& w, Int32& h) override { w = 186; h = 360; return true; }
+    Bool GetMinSize(Int32& w, Int32& h) override { w = 185; h = 360; return true; }
 
     void DrawMsg(Int32 x1, Int32 y1, Int32 x2, Int32 y2, const BaseContainer&) override
     {
@@ -659,17 +804,17 @@ public:
 
         // Header
         const Int32 headerH = 42;
-        const Int32 addW = 66;
+        const Int32 addW = 62;
         const Int32 addX = W - addW - 10;
-        const String titleTxt = T("快捷键组合", "SHORTCUT SETS");
+        const String titleTxt = T("快捷键组合", "SHORTCUTS");
         DrawSetFont(FONT_BOLD);
         const Int32 titleW = DrawGetTextWidth(titleTxt);
-        DrawLabel(*this, titleTxt, 12, headerH / 2, Max(60, addX - 18), kTextMuted, true);
-        const Int32 badgeX = 12 + titleW + 8;
-        if (badgeX + 28 < addX - 6)
+        DrawLabel(*this, titleTxt, 12, headerH / 2, Max(56, addX - 18), kTextMuted, true);
+        const Int32 badgeX = 12 + titleW + 6;
+        if (badgeX + 24 < addX - 4)
         {
             const String cnt = String::IntToString(static_cast<Int32>(_items.size()));
-            DrawPill(*this, badgeX, 11, 28, 20, 4.0, cnt, kCard, kBorder, kTextMuted, false);
+            DrawPill(*this, badgeX, 11, 24, 20, 4.0, cnt, kCard, kBorder, kTextMuted, false);
         }
 
         const Bool addHov = IsHovered(SB_ADD, 0);
@@ -679,51 +824,79 @@ public:
         AddHit(addX, 8, addW, 26, SB_ADD, 0, _canAdd);
         DrawSetPen(kBorder); DrawLine(10, headerH, W - 11, headerH);
 
+        // Active window context subtitle bar
+        const Int32 subY = headerH + 6;
+        const Int32 subH = 22;
+        DrawLabel(*this, WindowScopeText(_activeWindowBit, _language),
+            12, subY + subH / 2, W - 24, Vector(0.54, 0.76, 0.98), true);
+
         // List area
         const Int32 footerH = 52;
-        const Int32 listTop = headerH + 8;
+        const Int32 listTop = subY + subH + 4;
         const Int32 listBottom = H - footerH;
         const Int32 rowH = 44, gap = 5;
         const Int32 maxScroll = Max(0, static_cast<Int32>(_items.size()) * (rowH + gap) - (listBottom - listTop));
         _scrollY = ClampValue(_scrollY, 0, maxScroll);
 
-        for (Int32 i = 0; i < static_cast<Int32>(_items.size()); ++i)
+        if (_items.empty())
         {
-            const Int32 ry = listTop + i * (rowH + gap) - _scrollY;
+            DrawLabel(*this, T("该窗口暂无快捷键", "No sets in this window"),
+                W / 2, listTop + 34, W - 24, kTextMuted, false, DRAWTEXT_HALIGN_CENTER);
+            DrawLabel(*this, T("点右上角「+ 新增」添加", "Click '+ Add' above"),
+                W / 2, listTop + 56, W - 24, kTextDim, false, DRAWTEXT_HALIGN_CENTER);
+        }
+
+        const Vector delHoverFill = Rgb(142, 52, 52);
+        const Vector delHoverBorder = Rgb(204, 86, 86);
+        const Bool canDeleteAny = _totalSetCount > 1;
+
+        for (Int32 idx = 0; idx < static_cast<Int32>(_items.size()); ++idx)
+        {
+            const Int32 ry = listTop + idx * (rowH + gap) - _scrollY;
             if (ry + rowH < listTop || ry > listBottom) continue;
-            const auto& it = _items[i];
+            const auto& it = _items[idx];
+            const Int32 i = it.realIndex;
             const Bool sel = i == _selected;
             const Bool hov = IsHovered(SB_SELECT, i);
             const Bool togHov = IsHovered(SB_TOGGLE_ENABLE, i);
+            const Bool delHov = canDeleteAny && IsHovered(SB_DELETE, i);
             const Vector fill = sel ? kActiveFill : (hov ? kCardHover : kCard);
             const Vector border = sel ? kActiveBorder : (hov ? kBorderLight : kBorder);
             DrawCard(*this, 10, ry, W - 20, rowH, 5.0, fill, border);
 
-            // Clean left indicator bar on selected item (no confusing diamond icon)
-            if (sel) FillRoundedRect(*this, 13, ry + 10, 3, rowH - 20, 1.5, kDotOn);
+            if (sel) FillRoundedRect(*this, 13, ry + 9, 3, rowH - 18, 1.5, kDotOn);
 
-            // Count badge on right
-            const Int32 countW = 38;
-            const Int32 countX = W - 18 - countW;
-            DrawPill(*this, countX, ry + (rowH - 22) / 2, countW, 22, 4.0, it.countText,
+            // Inline delete button (×) on right
+            const Int32 pillY = ry + (rowH - 20) / 2;
+            const Int32 delW = 22;
+            const Int32 delX = W - 16 - delW;
+            DrawPill(*this, delX, pillY, delW, 20, 4.0, "×"_s,
+                !canDeleteAny ? kSurface : (delHov ? delHoverFill : (sel ? kSurface : kCanvas)),
+                !canDeleteAny ? kBorder : (delHov ? delHoverBorder : kBorder),
+                !canDeleteAny ? kTextDim : (delHov ? kText : kTextMuted), false);
+
+            // Count badge next to delete button
+            const Int32 countW = 34;
+            const Int32 countX = delX - countW - 4;
+            DrawPill(*this, countX, pillY, countW, 20, 4.0, it.countText,
                 sel ? kSurface : kCanvas, sel ? kActiveBorder : kBorder, sel ? kText : kTextMuted, false);
 
-            // Clear text toggle next to count: 开 / 关 (ON / OFF)
-            const Int32 togW = Chinese(_language) ? 34 : 38;
-            const Int32 togX = countX - togW - 5;
+            // Toggle next to count: 开 / 关 (ON / OFF)
+            const Int32 togW = Chinese(_language) ? 28 : 32;
+            const Int32 togX = countX - togW - 4;
             const String togText = it.mixedEnable ? T("部分", "Mix") : (it.enabled ? T("开", "ON") : T("关", "OFF"));
             const Vector togFill = it.enabled ? (togHov ? kPrimaryFillHover : kPrimaryFill) : (togHov ? kCardHover : kSurface);
             const Vector togBorder = it.enabled ? kActiveBorder : (togHov ? kBorderLight : kBorder);
             const Vector togFg = it.enabled ? kText : kTextDim;
-            DrawPill(*this, togX, ry + (rowH - 22) / 2, togW, 22, 4.0, togText, togFill, togBorder, togFg, it.enabled);
+            DrawPill(*this, togX, pillY, togW, 20, 4.0, togText, togFill, togBorder, togFg, it.enabled);
 
             // Title & optional trigger subline
-            const Int32 textX = sel ? 22 : 18;
-            const Int32 textMaxW = togX - textX - 6;
-            if (it.trigger.IsPopulated())
+            const Int32 textX = sel ? 21 : 17;
+            const Int32 textMaxW = Max(26, togX - textX - 5);
+            if (it.subline.IsPopulated())
             {
-                DrawLabel(*this, it.title, textX, ry + 14, textMaxW, it.enabled ? kText : kTextMuted, sel);
-                DrawLabel(*this, it.trigger, textX, ry + 31, textMaxW, sel ? kTextMuted : kTextDim, false);
+                DrawLabel(*this, it.title, textX, ry + 15, textMaxW, it.enabled ? kText : kTextMuted, sel);
+                DrawLabel(*this, it.subline, textX, ry + 32, textMaxW, sel ? kTextMuted : kTextDim, false);
             }
             else
             {
@@ -731,31 +904,24 @@ public:
             }
 
             AddHit(10, ry, W - 20, rowH, SB_SELECT, i, true, true);
-            AddHit(togX, ry + (rowH - 22) / 2, togW, 22, SB_TOGGLE_ENABLE, i, true, false);
+            AddHit(togX, pillY, togW, 20, SB_TOGGLE_ENABLE, i, true, false);
+            AddHit(delX, pillY, delW, 20, SB_DELETE, i, canDeleteAny, false);
         }
 
-        // Bottom sidebar footer (Edit Trigger + Delete)
+        // Bottom sidebar footer (Edit Trigger only — delete is inline per row)
         DrawSetPen(kSurface); DrawRectangle(0, listBottom, W - 1, H);
         DrawSetPen(kBorder); DrawLine(10, listBottom, W - 11, listBottom);
         const Int32 btnY = listBottom + 11, btnH = 30;
-        const Int32 delW = 68;
-        const Int32 editW = W - 20 - delW - 8;
         const Bool editHov = IsHovered(SB_EDIT_TRIGGER, 0);
-        const Bool delHov = IsHovered(SB_DELETE, 0);
-        DrawPill(*this, 10, btnY, editW, btnH, 5.0, T("修改快捷键…", "Edit Trigger…"),
-            editHov ? kActiveFillHover : kActiveFill, kActiveBorder, kText, true);
-        AddHit(10, btnY, editW, btnH, SB_EDIT_TRIGGER, 0);
-
-        DrawPill(*this, 10 + editW + 8, btnY, delW, btnH, 5.0, T("删除", "Delete"),
-            _canDelete ? (delHov ? kCardHover : kCard) : kSurface,
-            _canDelete ? (delHov ? kBorderLight : kBorder) : kBorder,
-            _canDelete ? (delHov ? kText : kTextMuted) : kTextDim, false);
-        AddHit(10 + editW + 8, btnY, delW, btnH, SB_DELETE, 0, _canDelete);
+        DrawPill(*this, 10, btnY, W - 20, btnH, 5.0, T("修改快捷键…", "Edit Trigger…"),
+            _canEdit ? (editHov ? kActiveFillHover : kActiveFill) : kSurface,
+            _canEdit ? kActiveBorder : kBorder, _canEdit ? kText : kTextDim, _canEdit);
+        AddHit(10, btnY, W - 20, btnH, SB_EDIT_TRIGGER, 0, _canEdit);
     }
 };
 
 // ===================== 3. Menu Workspace Toolbar (C4D 2027 Neutral Charcoal) =====================
-enum ToolbarAction { TB_MODE = 30, TB_PREVIEW_MODE, TB_PREVIEW, TB_CLOSE_PREVIEW, TB_ADD_RADIAL, TB_ADD_BTN, TB_LOAD_PRESET, TB_SAVE_PRESET, TB_RESET };
+enum ToolbarAction { TB_MODE = 30, TB_PREVIEW_MODE, TB_PREVIEW, TB_CLOSE_PREVIEW, TB_ADD_RADIAL, TB_ADD_BTN, TB_LOAD_PRESET, TB_SAVE_PRESET, TB_RESET, TB_LOWER_COLS };
 
 class MenuToolbarArea : public InteractiveArea
 {
@@ -763,14 +929,16 @@ class MenuToolbarArea : public InteractiveArea
     Int32 _previewMode = kObjectMode;
     Int32 _language = 0;
     Int32 _primaryCount = 0;
+    Int32 _lowerColumns = 1;
     Bool _canAddRadial = false, _canAdd = true, _previewActive = false;
 
     String T(const Char* zh, const Char* en) const { return Text(zh, en, _language); }
 public:
-    void Sync(Int32 selectedMask, Int32 previewMode, Int32 language, Int32 primaryCount, Bool canAddRadial, Bool canAdd, Bool previewActive)
+    void Sync(Int32 selectedMask, Int32 previewMode, Int32 language, Int32 primaryCount, Bool canAddRadial, Bool canAdd, Bool previewActive, Int32 lowerColumns = 1)
     {
         _selectedMask = selectedMask; _previewMode = previewMode; _language = language;
-        _primaryCount = primaryCount; _canAddRadial = canAddRadial; _canAdd = canAdd; _previewActive = previewActive;
+        _primaryCount = primaryCount; _canAddRadial = canAddRadial; _canAdd = canAdd;
+        _previewActive = previewActive; _lowerColumns = ClampValue(lowerColumns, 1, 4);
     }
     Bool GetMinSize(Int32& w, Int32& h) override { w = 380; h = 84; return true; }
 
@@ -819,12 +987,44 @@ public:
             cx += chipWidths[i] + 2;
         }
 
+        // Row 1 middle/right: Lower Button Columns selector (1 / 2 / 3 / 4)
+        const Bool editableRow1 = _selectedMask != 0;
+        const String colTitle = T("下方排数", "Lower Cols");
+        DrawSetFont(FONT_STANDARD);
+        const Int32 colTitleW = DrawGetTextWidth(colTitle);
+        const Int32 colChipW = 26;
+        const Int32 colTrackW = 4 + 4 * (colChipW + 2);
+        Int32 colX = x + trackW + 16;
+        if (colX + colTitleW + 8 + colTrackW <= W - 16)
+        {
+            DrawLabel(*this, colTitle, colX, row1Y + pillH / 2, colTitleW + 4, kTextMuted, false);
+            const Int32 tx = colX + colTitleW + 8;
+            DrawCard(*this, tx, row1Y - 1, colTrackW, pillH + 2, 5.0, kCanvas, kBorder);
+            Int32 bx = tx + 3;
+            for (Int32 c = 1; c <= 4; ++c)
+            {
+                const Bool sel = (_lowerColumns == c);
+                const Bool hov = editableRow1 && IsHovered(TB_LOWER_COLS, c);
+                if (sel) DrawCard(*this, bx, row1Y + 1, colChipW, pillH - 2, 4.0, hov ? kActiveFillHover : kActiveFill, kActiveBorder);
+                else if (hov) FillRoundedRect(*this, bx, row1Y + 1, colChipW, pillH - 2, 4.0, kCard);
+                DrawLabel(*this, String::IntToString(c), bx + colChipW / 2, row1Y + pillH / 2, colChipW - 4,
+                    !editableRow1 ? kTextDim : (sel ? kText : (hov ? kText : kTextMuted)), sel, DRAWTEXT_HALIGN_CENTER);
+                AddHit(bx, row1Y + 1, colChipW, pillH - 2, TB_LOWER_COLS, c, editableRow1);
+                bx += colChipW + 2;
+            }
+            colX = tx + colTrackW;
+        }
+        else
+        {
+            colX = x + trackW;
+        }
+
         // Right side of Row 1: Subtle Shift+F12 drag-drop badge
         const String dndTxt = T("支持 Shift+F12 拖入命令", "Drop from Shift+F12");
         DrawSetFont(FONT_STANDARD);
         const Int32 dndW = DrawGetTextWidth(dndTxt) + 20;
         const Int32 dndX = W - 20 - dndW;
-        if (dndX > x + trackW + 12)
+        if (dndX > colX + 12)
         {
             DrawPill(*this, dndX, row1Y, dndW, pillH, 5.0, dndTxt, kCanvas, kBorder, kTextDim, false);
         }
@@ -888,15 +1088,35 @@ public:
 };
 
 // ===================== 4. General & Style Tab Top/Bottom Areas =====================
-enum GeneralAction { GEN_LANG = 50, GEN_ENABLED, GEN_KEEP_CLICK, GEN_DEFAULT_STYLE, GEN_EXPORT, GEN_IMPORT };
+enum GeneralAction
+{
+    GEN_LANG = 50,
+    GEN_ENABLED,
+    GEN_AUTO_UPDATE,
+    GEN_CHECK_UPDATE,
+    GEN_RESET_PARAMS,
+    GEN_DEFAULT_STYLE,
+    GEN_EXPORT,
+    GEN_IMPORT
+};
 
 class GeneralTopArea : public InteractiveArea
 {
     Settings _snapshot;
+    String _updateStatus;
+    Bool _updateChecking = false;
+    Bool _updateAvailable = false;
+
     String T(const Char* zh, const Char* en) const { return Text(zh, en, _snapshot.language); }
 public:
-    void Sync(const Settings& draft) { _snapshot = draft; }
-    Bool GetMinSize(Int32& w, Int32& h) override { w = 380; h = 232; return true; }
+    void Sync(const Settings& draft, const String& updateStatus = String(), Bool updateChecking = false, Bool updateAvailable = false)
+    {
+        _snapshot = draft;
+        _updateStatus = updateStatus;
+        _updateChecking = updateChecking;
+        _updateAvailable = updateAvailable;
+    }
+    Bool GetMinSize(Int32& w, Int32& h) override { w = 380; h = 240; return true; }
 
     void DrawMsg(Int32 x1, Int32 y1, Int32 x2, Int32 y2, const BaseContainer&) override
     {
@@ -907,21 +1127,21 @@ public:
 
         const Int32 contentW = Min(920, Max(340, W - 28));
         const Int32 left = (W - contentW) / 2;
-        Int32 y = 16;
+        Int32 y = 14;
 
         auto drawToggleRow = [&](const String& title, const String& sub, const String& value, Bool active, Int32 action)
         {
-            const Int32 rowH = 56;
+            const Int32 rowH = 54;
             const Bool hov = IsHovered(action, 0);
             DrawCard(*this, left, y, contentW, rowH, 6.0, hov ? kCardHover : kCard, hov ? kBorderLight : kBorder);
-            const Int32 pillW = Min(196, Max(116, contentW / 3));
+            const Int32 pillW = Min(186, Max(112, contentW / 3));
             const Int32 textMaxW = Max(80, contentW - pillW - 38);
-            DrawLabel(*this, title, left + 16, y + 19, textMaxW, kText, true);
-            DrawLabel(*this, sub, left + 16, y + 39, textMaxW, kTextMuted, false);
-            DrawPill(*this, left + contentW - pillW - 14, y + (rowH - 28) / 2, pillW, 28, 5.0, value,
+            DrawLabel(*this, title, left + 16, y + 18, textMaxW, kText, true);
+            DrawLabel(*this, sub, left + 16, y + 37, textMaxW, kTextMuted, false);
+            DrawPill(*this, left + contentW - pillW - 14, y + (rowH - 26) / 2, pillW, 26, 5.0, value,
                 active ? kActiveFill : kSurface, active ? kActiveBorder : kBorder, active ? kText : kTextMuted, active);
             AddHit(left, y, contentW, rowH, action, 0);
-            y += rowH + 10;
+            y += rowH + 9;
         };
 
         const String langVal = _snapshot.language == 0 ? T("跟随 Cinema 4D", "Follow Cinema 4D") :
@@ -932,20 +1152,58 @@ public:
             langVal, true, GEN_LANG);
 
         drawToggleRow(
-            T("启用 3D 视图滑动菜单", "Enable 3D Viewport Marking Menu"),
-            T("关闭后插件不拦截任何视口鼠标按键，保留全部已保存配置。", "Disable all viewport gesture interception while keeping saved menus."),
+            T("启用滑动菜单", "Enable Marking Menu"),
+            T("关闭后插件不拦截任何鼠标按键，保留全部已保存配置。", "Disable all gesture interception while keeping saved menus."),
             _snapshot.enabled ? T("● 已启用", "● Enabled") : T("○ 已停用", "○ Disabled"),
             _snapshot.enabled, GEN_ENABLED);
 
-        drawToggleRow(
-            T("纯右键短按：保留 C4D 原生右键菜单", "Short Plain RMB Click: Keep Native Context Menu"),
-            T("若想保留 C4D 原生纯右键滑动加选，可在「菜单配置」将第 1 组改为 X+右键 或鼠标侧键。",
-              "To keep C4D native RMB drag-select, rebind Set 1 to X+RMB or a side mouse button in Menu Editor."),
-            _snapshot.keepClick ? T("● 已开启", "● On") : T("○ 已关闭", "○ Off"),
-            _snapshot.keepClick, GEN_KEEP_CLICK);
+        // ---- Auto Update Check Card ----
+        {
+            const Int32 rowH = 54;
+            DrawCard(*this, left, y, contentW, rowH, 6.0, kCard, kBorder);
+            const String checkLabel = _updateChecking ? T("检查中…", "Checking…")
+                : (_updateAvailable ? T("查看新版本", "View Update") : T("立即检查更新", "Check Now"));
+            DrawSetFont(FONT_STANDARD);
+            const Int32 checkW = Max(96, DrawGetTextWidth(checkLabel) + 22);
+            const Int32 toggleW = 92;
+            const Int32 checkX = left + contentW - 14 - checkW;
+            const Int32 toggleX = checkX - 8 - toggleW;
+            const Int32 textMaxW = Max(80, toggleX - left - 24);
 
+            DrawLabel(*this, T("启动时自动检测更新", "Auto-Check Updates on Startup"), left + 16, y + 18, textMaxW, kText, true);
+            const String sub = _updateStatus.IsPopulated()
+                ? _updateStatus
+                : T("每 24 小时后台静默检测一次 GitHub 新版本，不卡顿启动。", "Silently checks GitHub Releases every 24h in background without slowing startup.");
+            DrawLabel(*this, sub, left + 16, y + 37, textMaxW, _updateAvailable ? Vector(0.54, 0.76, 0.98) : kTextMuted, false);
+
+            const Bool togHov = IsHovered(GEN_AUTO_UPDATE, 0);
+            DrawPill(*this, toggleX, y + (rowH - 26) / 2, toggleW, 26, 5.0,
+                _snapshot.autoCheckUpdate ? T("● 已开启", "● On") : T("○ 已关闭", "○ Off"),
+                _snapshot.autoCheckUpdate ? (togHov ? kActiveFillHover : kActiveFill) : (togHov ? kCardHover : kSurface),
+                _snapshot.autoCheckUpdate ? kActiveBorder : (togHov ? kBorderLight : kBorder),
+                _snapshot.autoCheckUpdate ? kText : (togHov ? kText : kTextMuted), _snapshot.autoCheckUpdate);
+            AddHit(toggleX, y + (rowH - 26) / 2, toggleW, 26, GEN_AUTO_UPDATE, 0);
+
+            const Bool chkHov = !_updateChecking && IsHovered(GEN_CHECK_UPDATE, 0);
+            DrawPill(*this, checkX, y + (rowH - 26) / 2, checkW, 26, 5.0, checkLabel,
+                _updateAvailable ? (chkHov ? kPrimaryFillHover : kPrimaryFill) : (chkHov ? kCardHover : kSurface),
+                _updateAvailable ? kPrimaryBorder : (chkHov ? kBorderLight : kBorder),
+                _updateChecking ? kTextDim : kText, _updateAvailable);
+            AddHit(checkX, y + (rowH - 26) / 2, checkW, 26, GEN_CHECK_UPDATE, 0, !_updateChecking);
+            y += rowH + 10;
+        }
+
+        // ---- Parameter section header + Reset Defaults button ----
+        const String resetTxt = T("参数恢复默认", "Reset Defaults");
+        DrawSetFont(FONT_STANDARD);
+        const Int32 resetW = Max(96, DrawGetTextWidth(resetTxt) + 22);
+        const Int32 resetX = left + contentW - resetW;
+        const Bool resetHov = IsHovered(GEN_RESET_PARAMS, 0);
         DrawLabel(*this, T("手势与显示参数（可直接输入数值或使用上下箭头微调）", "Gesture & Display Parameters (Type Numbers Directly or Use Arrows)"),
-            left + 2, y + 8, contentW, kTextMuted, true);
+            left + 2, y + 12, Max(80, resetX - left - 12), kTextMuted, true);
+        DrawPill(*this, resetX, y, resetW, 24, 5.0, resetTxt,
+            resetHov ? kCardHover : kCard, resetHov ? kBorderLight : kBorder, resetHov ? kText : kTextMuted, false);
+        AddHit(resetX, y, resetW, 24, GEN_RESET_PARAMS, 0);
     }
 };
 
@@ -1178,19 +1436,20 @@ public:
 };
 
 // ===================== 6. Bottom Status & Save CTA Bar (C4D 2027 Neutral Charcoal) =====================
-enum BottomAction { BOT_SAVE = 90 };
+enum BottomAction { BOT_SAVE = 90, BOT_PROJECT_URL = 91, BOT_UPDATE = 92 };
 
 class BottomStatusBarArea : public InteractiveArea
 {
     String _status;
     Int32 _language = 0;
     Bool _dirty = false;
+    String _updateVersion;
 
     String T(const Char* zh, const Char* en) const { return Text(zh, en, _language); }
 public:
-    void Sync(const String& status, Int32 language, Bool dirty)
+    void Sync(const String& status, Int32 language, Bool dirty, const String& updateVersion = String())
     {
-        _status = status; _language = language; _dirty = dirty;
+        _status = status; _language = language; _dirty = dirty; _updateVersion = updateVersion;
     }
     Bool GetMinSize(Int32& w, Int32& h) override { w = 780; h = 44; return true; }
 
@@ -1217,9 +1476,33 @@ public:
         DrawPill(*this, rx, 11, schW, 22, 4.0, String("Schema ") + String::IntToString(kSchema), kCard, kBorder, kTextMuted, false);
 
         rx -= 6;
-        const Int32 verW = 62;
+        const Bool hasUpdate = _updateVersion.IsPopulated();
+        const String verLabel = hasUpdate
+            ? (T("有新版本 v", "Update v") + _updateVersion)
+            : (String("v") + String(kPluginVersion));
+        DrawSetFont(hasUpdate ? FONT_BOLD : FONT_STANDARD);
+        const Int32 verW = Max(62, DrawGetTextWidth(verLabel) + 18);
         rx -= verW;
-        DrawPill(*this, rx, 11, verW, 22, 4.0, String("v") + String(kPluginVersion), kCard, kBorder, kTextMuted, false);
+        const Bool verHov = IsHovered(BOT_UPDATE, 0);
+        DrawPill(*this, rx, 11, verW, 22, 4.0, verLabel,
+            hasUpdate ? (verHov ? kPrimaryFillHover : kPrimaryFill) : (verHov ? kCardHover : kCard),
+            hasUpdate ? kPrimaryBorder : (verHov ? kBorderLight : kBorder),
+            hasUpdate ? kText : (verHov ? kText : kTextMuted),
+            hasUpdate);
+        AddHit(rx, 11, verW, 22, BOT_UPDATE, 0);
+
+        rx -= 6;
+        const String urlLabel = T("项目地址", "Project Page");
+        DrawSetFont(FONT_STANDARD);
+        const Int32 urlW = Max(68, DrawGetTextWidth(urlLabel) + 18);
+        rx -= urlW;
+        const Bool urlHov = IsHovered(BOT_PROJECT_URL, 0);
+        DrawPill(*this, rx, 11, urlW, 22, 4.0, urlLabel,
+            urlHov ? kCardHover : kCard,
+            urlHov ? kBorderLight : kBorder,
+            urlHov ? kText : Vector(0.54, 0.76, 0.98),
+            false);
+        AddHit(rx, 11, urlW, 22, BOT_PROJECT_URL, 0);
 
         FillCircle(*this, 18.0, H / 2.0, 3.5, _dirty ? kDotOn : kDotOff);
         DrawLabel(*this, _status, 30, H / 2, Max(80, rx - 46), _dirty ? kText : kTextMuted, false);

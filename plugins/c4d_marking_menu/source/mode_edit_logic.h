@@ -297,6 +297,37 @@ template<class Menu, class Item> struct BatchMenuStore
         return changed;
     }
 
+    bool SetLowerColumns(int profile, int cols)
+    {
+        if (!ValidProfile(profile) || selected == 0) return false;
+        const int clamped = std::clamp(cols, 1, 4);
+        bool changed = false;
+        for (int m = 0; m < kModeCount; ++m) if (Selected(m))
+        {
+            if (banks[profile].modes[m].lowerColumns != clamped)
+            {
+                banks[profile].modes[m].lowerColumns = clamped;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    int LowerColumns(int profile, int fallbackMode = kObjectMode) const
+    {
+        if (!ValidProfile(profile)) return 1;
+        const int m = selected ? FirstMode() : std::clamp(fallbackMode, 0, kModeCount - 1);
+        return std::clamp(banks[profile].modes[m].lowerColumns, 1, 4);
+    }
+
+    template<class M, class P>
+    static auto CopyLowerColumns(M& dst, const P& src, int) -> decltype((void)(dst.lowerColumns = src.lowerColumns))
+    {
+        dst.lowerColumns = std::clamp(src.lowerColumns, 1, 4);
+    }
+    template<class M, class P>
+    static void CopyLowerColumns(M&, const P&, long) {}
+
     // Apply a primary menu preset (8 radial slots + lower extras) to all selected modes of `profile`.
     // Fresh shared UIDs are minted for extras so multi-mode editing stays synchronized.
     template<class PrimarySource>
@@ -317,6 +348,7 @@ template<class Menu, class Item> struct BatchMenuStore
         {
             Menu& dst = banks[profile].modes[m];
             dst.radialMask = preset.radialMask & 0xFF;
+            CopyLowerColumns(dst, preset, 0);
             for (int r = 0; r < 8; ++r) dst.slots[r] = preset.slots[r];
             dst.extras = mintedExtras;
         }

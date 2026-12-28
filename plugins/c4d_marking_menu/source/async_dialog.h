@@ -11,6 +11,25 @@
 namespace marking
 {
 using namespace cinema;
+#if defined(_WIN32) && defined(C4D_H__)
+inline std::vector<void*>& OwnPluginDialogHandles()
+{
+    static std::vector<void*> handles;
+    return handles;
+}
+inline void RegisterOwnDialogHandle(void* handle)
+{
+    if (!handle) return;
+    auto& list = OwnPluginDialogHandles();
+    if (std::find(list.begin(), list.end(), handle) == list.end()) list.push_back(handle);
+}
+inline void UnregisterOwnDialogHandle(void* handle)
+{
+    if (!handle) return;
+    auto& list = OwnPluginDialogHandles();
+    list.erase(std::remove(list.begin(), list.end(), handle), list.end());
+}
+#endif
 // The owner outlives every callback. Closed windows are collected on the next
 // open, never while one of their own event handlers is still on the stack.
 class AsyncDialog : public GeDialog
@@ -20,8 +39,33 @@ class AsyncDialog : public GeDialog
     Bool _draftEditor = true;
     Bool _finishing = false;
     Int32 _dialogLanguage = 0;
+#if defined(_WIN32) && defined(C4D_H__)
+    void* _registeredWindowHandle = nullptr;
+#endif
 protected:
     virtual void PrepareClose() {}
+    void TrackOwnWindowHandle()
+    {
+#if defined(_WIN32) && defined(C4D_H__)
+        if (void* h = GetWindowHandle())
+        {
+            if (_registeredWindowHandle && _registeredWindowHandle != h)
+                UnregisterOwnDialogHandle(_registeredWindowHandle);
+            _registeredWindowHandle = h;
+            RegisterOwnDialogHandle(h);
+        }
+#endif
+    }
+    void UntrackOwnWindowHandle()
+    {
+#if defined(_WIN32) && defined(C4D_H__)
+        if (_registeredWindowHandle)
+        {
+            UnregisterOwnDialogHandle(_registeredWindowHandle);
+            _registeredWindowHandle = nullptr;
+        }
+#endif
+    }
     Bool IsFinishing() const { return _finishing; }
     void DialogLanguage(Int32 language) { _dialogLanguage = language; }
     void ReadOnlyWindow() { _draftEditor = false; }
@@ -38,13 +82,21 @@ protected:
         if (accepted && _accept && !_accept(*this)) return false;
         ShutdownChildren();
         PrepareClose();
+        UntrackOwnWindowHandle();
         _finishing = true;
         const Bool closed = Close();
         _finishing = false;
         return closed;
     }
 public:
-    ~AsyncDialog() override { ShutdownChildren(); }
+    ~AsyncDialog() override { UntrackOwnWindowHandle(); ShutdownChildren(); }
+#if defined(_WIN32) && defined(C4D_H__)
+    Int32 Message(const BaseContainer& msg, BaseContainer& result) override
+    {
+        TrackOwnWindowHandle();
+        return GeDialog::Message(msg, result);
+    }
+#endif
     Bool HasChildren(Bool editorsOnly = false)
     {
         for (const auto& child : _children) if (child->IsOpen() && (!editorsOnly || child->_draftEditor)) return true;
@@ -74,7 +126,11 @@ public:
         Dialog* opened = child.get(); _children.push_back(std::move(child));
         // Use a normal asynchronous window. The popup variant has no native
         // title bar/close button in C4D 2026 and cannot be dragged normally.
-        if (opened->Open(DLG_TYPE::ASYNC, 0, -1, -1, width, height)) return true;
+        if (opened->Open(DLG_TYPE::ASYNC, 0, -1, -1, width, height))
+        {
+            opened->TrackOwnWindowHandle();
+            return true;
+        }
         MessageDialog(Text("无法打开编辑窗口，请关闭不用的插件窗口后重试。",
             "Could not open the editor. Close unused plugin windows and try again.", _dialogLanguage));
         return false;
@@ -89,6 +145,7 @@ public:
         if (!ChildrenFinished()) return true;
         ShutdownChildren();
         PrepareClose();
+        UntrackOwnWindowHandle();
         return false;
     }
 };

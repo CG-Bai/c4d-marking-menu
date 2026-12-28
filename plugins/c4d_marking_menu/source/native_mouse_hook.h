@@ -13,6 +13,9 @@ namespace marking
 
 // Win32 message & virtual-key constants kept self-contained so pure unit tests
 // can compile and verify decoding logic without requiring <windows.h>.
+inline constexpr unsigned int kWmRButtonDown   = 0x0204u;
+inline constexpr unsigned int kWmRButtonUp     = 0x0205u;
+inline constexpr unsigned int kWmRButtonDblClk = 0x0206u;
 inline constexpr unsigned int kWmMButtonDown   = 0x0207u;
 inline constexpr unsigned int kWmMButtonUp     = 0x0208u;
 inline constexpr unsigned int kWmMButtonDblClk = 0x0209u;
@@ -23,22 +26,30 @@ inline constexpr unsigned int kWmXButtonDblClk = 0x020Du;
 inline constexpr unsigned int kXButton1Flag = 0x0001u;
 inline constexpr unsigned int kXButton2Flag = 0x0002u;
 
+inline constexpr int kVkMouseRight  = 0x02; // VK_RBUTTON
 inline constexpr int kVkMouseMiddle = 0x04; // VK_MBUTTON
 inline constexpr int kVkMouseX1     = 0x05; // VK_XBUTTON1
 inline constexpr int kVkMouseX2     = 0x06; // VK_XBUTTON2
 
 struct DecodedNativeMouseEvent
 {
-    int mouse = -1;       // kMouseMiddle, kMouseX1, kMouseX2
-    int vk = 0;           // VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2
+    int mouse = -1;       // kMouseRight, kMouseMiddle, kMouseX1, kMouseX2
+    int vk = 0;           // VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2
     bool isDown = false;  // true for *DOWN / *DBLCLK, false for *UP
 };
 
-inline bool DecodeExtraMouseMessage(unsigned int message, uintptr_t wParam, DecodedNativeMouseEvent& out)
+inline bool DecodeNativeMouseMessage(unsigned int message, uintptr_t wParam, DecodedNativeMouseEvent& out)
 {
     out = {};
     switch (message)
     {
+        case kWmRButtonDown:
+        case kWmRButtonDblClk:
+            out = {kMouseRight, kVkMouseRight, true};
+            return true;
+        case kWmRButtonUp:
+            out = {kMouseRight, kVkMouseRight, false};
+            return true;
         case kWmMButtonDown:
         case kWmMButtonDblClk:
             out = {kMouseMiddle, kVkMouseMiddle, true};
@@ -67,6 +78,17 @@ inline bool DecodeExtraMouseMessage(unsigned int message, uintptr_t wParam, Deco
         default:
             return false;
     }
+}
+
+inline bool DecodeExtraMouseMessage(unsigned int message, uintptr_t wParam, DecodedNativeMouseEvent& out)
+{
+    if (!DecodeNativeMouseMessage(message, wParam, out)) return false;
+    if (out.mouse == kMouseRight)
+    {
+        out = {};
+        return false;
+    }
+    return true;
 }
 
 inline int VirtualKeyForTriggerMouse(int triggerMouse)

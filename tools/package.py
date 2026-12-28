@@ -26,9 +26,9 @@ RELEASES = [
     {"year": 2026, "folder": "2026-2027", "minimum": "2026.0.0", "abi": 2026000, "compatible": [2026, 2027]},
 ]
 
-if DIST.exists():
-    shutil.rmtree(DIST)
 DIST.mkdir(parents=True, exist_ok=True)
+if OUTPUT.exists():
+    shutil.rmtree(OUTPUT)
 
 releases = []
 for item in RELEASES:

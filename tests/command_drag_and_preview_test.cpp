@@ -4,6 +4,10 @@
 #include "../plugins/c4d_marking_menu/source/button_function_clipboard.h"
 #include "../plugins/c4d_marking_menu/source/trigger_binding.h"
 #include "../plugins/c4d_marking_menu/source/native_mouse_hook.h"
+#include "../plugins/c4d_marking_menu/source/screen_layout.h"
+#include "../plugins/c4d_marking_menu/source/window_context.h"
+#include "../plugins/c4d_marking_menu/source/panel_region_tracker.h"
+#include "../plugins/c4d_marking_menu/source/update_checker.h"
 #include <cstdint>
 #include <cstdio>
 #include <set>
@@ -22,6 +26,7 @@ struct TestSlot
 struct TestMenu
 {
     int radialMask = 0xFF;
+    int lowerColumns = 1;
     TestSlot slots[8];
     std::vector<TestSlot> extras;
 };
@@ -275,6 +280,144 @@ int main()
         check(marking::FindBestTriggerMatch(triggers, enabled, marking::kMouseX2, marking::kModCtrl,
               [](int vk) { return vk == 'Q'; }) == 3,
               "Ctrl+Q+X2 matches shortcut 3");
+    }
+
+    // 9. Multi-column lower button layout (1 / 2 / 3 columns) & 2D drop index
+    {
+        std::vector<marking::MenuOffset> sizes(6, {120, 30});
+        const auto cols2 = marking::LowerButtonsOnScreen(sizes, 140.0, 800.0, 4, 2);
+        check(cols2.size() == 6, "2-column layout produces 6 rects");
+        check(cols2[0].y == cols2[1].y && cols2[0].x < cols2[1].x, "row 0 has 2 side-by-side buttons");
+        check(cols2[2].y > cols2[0].y && cols2[2].x == cols2[0].x, "row 1 aligns under col 0");
+
+        const auto cols3 = marking::LowerButtonsOnScreen(sizes, 140.0, 800.0, 4, 3);
+        check(cols3[0].y == cols3[2].y && cols3[3].y > cols3[0].y, "3-column layout places 3 buttons per row");
+
+        marking::PreviewHitGeometry g2;
+        g2.lowerRects = cols2;
+        check(marking::ComputeLowerDropIndex(g2, cols2[3].x + 20.0, cols2[3].y + 10.0) == 3,
+              "2D multi-column drop index hits row 1 col 1");
+
+        marking::BatchMenuStore<TestMenu, TestSlot> store;
+        store.selected = marking::kEveryModeMask;
+        check(store.SetLowerColumns(0, 3), "SetLowerColumns updates all selected modes");
+        for (int m = 0; m < marking::kModeCount; ++m)
+            check(store.MenuAt(0, m).lowerColumns == 3, "every mode synced to 3 lower columns");
+    }
+
+    // 10. Window classification across all 16 Cinema 4D panels (EN + ZH) & per-window trigger matching
+    {
+        check(marking::ClassifyC4DWindow(L"", L"", true) == marking::kWinViewport, "viewport hit -> Viewport");
+        check(marking::ClassifyC4DWindow(L"Viewport", L"", false) == marking::kWinOther, "stale Viewport manager ignored when outside viewport");
+        check(marking::ClassifyC4DWindow(L"", L"Cinema 4D 2026 - [Material_Test.c4d]", false) == marking::kWinOther, "main frame title with scene filename ignored");
+        check(marking::ClassifyC4DWindow(L"Object Manager", L"", false) == marking::kWinObjects, "Object Manager -> Objects");
+        check(marking::ClassifyC4DWindow(L"对象管理器", L"", false) == marking::kWinObjects, "ZH Object Manager -> Objects");
+        check(marking::ClassifyC4DWindow(L"Object Profiler", L"", false) == marking::kWinOther, "Object Profiler -> Other");
+        check(marking::ClassifyC4DWindow(L"Material Node Editor", L"", false) == marking::kWinNodeEditor, "Material Node Editor -> Node Editor");
+        check(marking::ClassifyC4DWindow(L"节点编辑器", L"", false) == marking::kWinNodeEditor, "ZH Node Editor -> Node Editor");
+        check(marking::ClassifyC4DWindow(L"Attribute Manager", L"", false) == marking::kWinAttributes, "Attribute Manager -> Attributes");
+        check(marking::ClassifyC4DWindow(L"Material Manager", L"", false) == marking::kWinMaterials, "Material Manager -> Materials");
+        check(marking::ClassifyC4DWindow(L"材质管理器", L"", false) == marking::kWinMaterials, "ZH Material Manager -> Materials");
+        check(marking::ClassifyC4DWindow(L"Material Editor", L"", false) == marking::kWinMaterialEditor, "Material Editor -> Material Editor");
+        check(marking::ClassifyC4DWindow(L"Timeline (Dope Sheet)", L"", false) == marking::kWinTimelineDope, "Timeline Dope Sheet -> TimelineDope");
+        check(marking::ClassifyC4DWindow(L"Timeline (F-Curve)", L"", false) == marking::kWinTimelineFCurve, "Timeline F-Curve -> TimelineFCurve");
+        check(marking::ClassifyC4DWindow(L"Asset Browser", L"", false) == marking::kWinAssetBrowser, "Asset Browser -> AssetBrowser");
+        check(marking::ClassifyC4DWindow(L"图层管理器", L"", false) == marking::kWinLayers, "ZH Layer Manager -> Layers");
+        check(marking::ClassifyC4DWindow(L"Coordinate Manager", L"", false) == marking::kWinCoordinates, "Coordinate Manager -> Coordinates");
+        check(marking::ClassifyC4DWindow(L"Structure Manager", L"", false) == marking::kWinStructure, "Structure Manager -> Structure");
+        check(marking::ClassifyC4DWindow(L"Take Manager", L"", false) == marking::kWinTakeManager, "Take Manager -> TakeManager");
+        check(marking::ClassifyC4DWindow(L"Picture Viewer", L"", false) == marking::kWinPictureViewer, "Picture Viewer -> PictureViewer");
+        check(marking::ClassifyC4DWindow(L"Texture UV Editor", L"", false) == marking::kWinTextureUV, "Texture UV Editor -> TextureUV");
+        check(marking::ClassifyC4DWindow(L"Sculpt Layers", L"", false) == marking::kWinOther, "Sculpt Layers -> Other");
+
+        // Scope conflict & specificity
+        check(marking::WindowScopesConflict(marking::kWinAll, marking::kWinAll), "All vs All conflicts");
+        check(marking::WindowScopesConflict(marking::kWinNodeEditor, marking::kWinNodeEditor), "same single window conflicts");
+        check(!marking::WindowScopesConflict(marking::kWinNodeEditor, marking::kWinObjects), "different single windows do not conflict");
+        check(!marking::WindowScopesConflict(marking::kWinAll, marking::kWinNodeEditor), "dedicated single window overrides All without conflict");
+        check(marking::FormatWindowScopeShort(marking::kWinAll, false) == "All Windows", "format All Windows");
+        check(marking::FormatWindowScopeShort(marking::kWinNodeEditor, false) == "Node Editor", "format single window");
+
+        // SingleWindowBit migration + independent per-window matching
+        check(marking::SingleWindowBit(marking::kWinAll) == marking::kWinViewport, "legacy kWinAll migrates to Viewport");
+        check(marking::SingleWindowBit(0) == marking::kWinViewport, "empty mask migrates to Viewport");
+        check(marking::SingleWindowBit(marking::kWinObjects) == marking::kWinObjects, "single Objects bit preserved");
+        check(marking::SingleWindowBit(marking::kWinNodeEditor) == marking::kWinNodeEditor, "single Node Editor bit preserved");
+
+        // Independent single-window RMB sets do not leak across windows
+        const std::vector<marking::TriggerBinding> winTriggers = {
+            {marking::kMouseRight, marking::kModNone, 0}, // 0: 3D Viewport RMB
+            {marking::kMouseRight, marking::kModNone, 0}, // 1: Node Editor RMB
+            {marking::kMouseRight, marking::kModNone, 0}, // 2: Object Manager RMB
+        };
+        const std::vector<bool> winEnabled = {true, true, true};
+        const std::vector<int> winMasks = {marking::kWinViewport, marking::kWinNodeEditor, marking::kWinObjects};
+        auto noKeys = [](int) { return false; };
+        check(marking::FindBestTriggerMatchForWindow(winTriggers, winEnabled, winMasks, marking::kWinViewport, marking::kMouseRight, marking::kModNone, noKeys) == 0,
+            "Viewport uses Viewport RMB");
+        check(marking::FindBestTriggerMatchForWindow(winTriggers, winEnabled, winMasks, marking::kWinNodeEditor, marking::kMouseRight, marking::kModNone, noKeys) == 1,
+            "Node Editor uses Node Editor RMB");
+        check(marking::FindBestTriggerMatchForWindow(winTriggers, winEnabled, winMasks, marking::kWinObjects, marking::kMouseRight, marking::kModNone, noKeys) == 2,
+            "Object Manager uses Object Manager RMB");
+        check(marking::FindBestTriggerMatchForWindow(winTriggers, winEnabled, winMasks, marking::kWinAttributes, marking::kMouseRight, marking::kModNone, noKeys) == -1,
+            "Unadded Attribute Manager does not trigger Viewport RMB");
+
+        marking::DecodedNativeMouseEvent rmb{};
+        check(marking::DecodeNativeMouseMessage(marking::kWmRButtonDown, 0, rmb) &&
+              rmb.mouse == marking::kMouseRight && rmb.isDown, "DecodeNativeMouseMessage handles WM_RBUTTONDOWN");
+    }
+
+    // 10b. PanelRegionTracker: instant docked-panel classification without prior activation click
+    {
+        marking::PanelRegionTracker tracker;
+        tracker.SyncContext(L"Standard.l4d", 1920, 1040);
+        const marking::ButtonRect vp{50.0, 80.0, 1400.0, 720.0}; // x:[50..1450], y:[80..800]
+
+        // Observe Object Manager at top-right [1500..1880, 100..460]
+        tracker.RecordObservation(1520.0, 120.0, marking::kWinObjects, true, &vp);
+        tracker.RecordObservation(1860.0, 440.0, marking::kWinObjects, false, &vp);
+
+        // Cold-start viewport-separator check: user moves from Objects (right of vp) to Material Manager (below vp)
+        // and right-clicks with 0 prior clicks in Materials -> stale kWinObjects is rejected immediately!
+        check(tracker.ResolveCategory(600.0, 900.0, marking::kWinObjects, &vp) == marking::kWinOther,
+              "cold-start below-viewport click rejects stale right-sidebar Objects manager");
+
+        // Anti-pollution: clicking a left toolbar icon (x=20, left of vp) without changing active manager
+        // must NOT stretch Object Manager's box across the viewport.
+        tracker.RecordObservation(20.0, 300.0, marking::kWinObjects, false, &vp);
+        check(tracker.ResolveCategory(600.0, 900.0, marking::kWinObjects, &vp) == marking::kWinOther,
+              "toolbar click across viewport does not pollute Objects box");
+
+        // Observe Attribute Manager at bottom-right [1500..1880, 560..980]
+        tracker.RecordObservation(1520.0, 580.0, marking::kWinAttributes, true, &vp);
+        tracker.RecordObservation(1860.0, 960.0, marking::kWinAttributes, false, &vp);
+
+        // User's exact bug scenario: active manager is STILL kWinObjects, user right-clicks in Attribute Manager
+        check(tracker.ResolveCategory(1650.0, 740.0, marking::kWinObjects, &vp) == marking::kWinAttributes,
+              "right-click in Attributes resolves to Attributes even when active manager is stale Objects");
+        // Reverse: active manager is STILL kWinAttributes, user right-clicks in Object Manager
+        check(tracker.ResolveCategory(1650.0, 260.0, marking::kWinAttributes, &vp) == marking::kWinObjects,
+              "right-click in Objects resolves to Objects even when active manager is stale Attributes");
+
+        // Docked tab switch: user clicks Layer Manager tab inside the old Objects pane -> evicts Objects
+        tracker.RecordObservation(1650.0, 220.0, marking::kWinLayers, true, &vp);
+        check(tracker.ResolveCategory(1650.0, 220.0, marking::kWinAttributes, &vp) == marking::kWinLayers,
+              "tab switch from Objects to Layers replaces old region");
+    }
+
+    // 11. SemVer comparison & GitHub Release JSON parsing
+    {
+        check(marking::IsNewerVersion("v0.23.0", "0.22.0"), "0.23.0 > 0.22.0");
+        check(marking::IsNewerVersion("1.0.0", "0.99.9"), "1.0.0 > 0.99.9");
+        check(!marking::IsNewerVersion("v0.22.0", "0.22.0"), "equal version is not newer");
+        check(!marking::IsNewerVersion("v0.21.9", "0.22.0"), "older version is not newer");
+
+        const char* sampleJson = R"({"tag_name":"v0.23.0","html_url":"https://github.com/CG-Bai/c4d-marking-menu/releases/tag/v0.23.0","body":"- \u65b0\u589e\u591a\u6392\u6309\u94ae\n- Support all windows","assets":[{"browser_download_url":"https://github.com/CG-Bai/c4d-marking-menu/releases/download/v0.23.0/C4D-Marking-Menu-2023-2027-v0.23.0-Setup.exe"}]})";
+        marking::ReleaseInfo info;
+        check(marking::ParseGitHubReleaseJson(sampleJson, info), "parse sample GitHub release JSON");
+        check(info.version == "0.23.0", "parsed version 0.23.0");
+        check(info.setupAssetUrl.find("Setup.exe") != std::string::npos, "extracted Setup.exe asset URL");
+        check(info.notes.find("Support all windows") != std::string::npos, "parsed release body");
     }
 
     if (failures)

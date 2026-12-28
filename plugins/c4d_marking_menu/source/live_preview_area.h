@@ -53,18 +53,50 @@ inline PreviewTarget HitTestPreviewGeometry(const PreviewHitGeometry& geom, doub
     return {};
 }
 
-// Computes the destination slot index (0..N-1) when vertically dragging a lower button.
-inline int ComputeLowerDropIndex(const PreviewHitGeometry& geom, double py)
+// Computes the destination slot index (0..N-1) when dragging a lower button in 1-column or multi-column grids.
+inline int ComputeLowerDropIndex(const PreviewHitGeometry& geom, double px, double py)
 {
     const int count = static_cast<int>(geom.lowerRects.size());
     if (count <= 0) return -1;
-    if (py <= geom.lowerRects[0].y) return 0;
+    // Detect whether buttons share the same X column (1-column vertical stack).
+    bool singleColumn = true;
+    for (int i = 1; i < count; ++i)
+    {
+        if (std::abs(geom.lowerRects[i].x - geom.lowerRects[0].x) > 1.0)
+        {
+            singleColumn = false;
+            break;
+        }
+    }
+    if (singleColumn)
+    {
+        if (py <= geom.lowerRects[0].y) return 0;
+        for (int i = 0; i < count; ++i)
+        {
+            const auto& r = geom.lowerRects[i];
+            if (py <= r.y + r.height + kListGap * 0.5) return i;
+        }
+        return count - 1;
+    }
+    // Multi-column grid: direct hit first, else nearest button center.
+    for (int i = 0; i < count; ++i)
+        if (geom.lowerRects[i].Contains(px, py)) return i;
+    int best = 0;
+    double bestDist = 1e30;
     for (int i = 0; i < count; ++i)
     {
         const auto& r = geom.lowerRects[i];
-        if (py <= r.y + r.height + kListGap * 0.5) return i;
+        const double dx = px - (r.x + r.width * 0.5);
+        const double dy = py - (r.y + r.height * 0.5);
+        const double d = dx * dx + dy * dy;
+        if (d < bestDist) { bestDist = d; best = i; }
     }
-    return count - 1;
+    return best;
+}
+
+inline int ComputeLowerDropIndex(const PreviewHitGeometry& geom, double py)
+{
+    return ComputeLowerDropIndex(geom, 0.0, py);
 }
 } // namespace marking
 
@@ -184,6 +216,7 @@ class LivePreviewArea : public GeUserArea
     Int32 _language = 0;
     Bool _editable = true;
     Bool _canAddLower = true;
+    Bool _empty = false;
 
     BaseContainer _cacheKey;
     PreviewHitGeometry _geom;
@@ -339,24 +372,40 @@ class LivePreviewArea : public GeUserArea
             maxX = std::max(maxX, rect.x + rect.width); maxY = std::max(maxY, rect.y + rect.height);
         }
 
-        // Stack lower buttons cleanly in a centered column below the radial wheel
-        double listY = radius + maxHeight / 2.0 + kTileGap + 4.0;
-        double lowerW = _menu.extras.empty() ? 168.0 : static_cast<double>(sizes[8].x);
-        for (Int32 i = 0; i < static_cast<Int32>(_menu.extras.size()); ++i)
+        // Arrange lower buttons in 1..4 centered columns below the radial wheel (matching runtime layout)
+        const double listTop = radius + maxHeight / 2.0 + kTileGap + 4.0;
+        const Int32 lowerCount = static_cast<Int32>(_menu.extras.size());
+        const Int32 cols = lowerCount > 0 ? ClampValue(_menu.lowerColumns, 1, Min(4, lowerCount)) : 1;
+        double tileW = _menu.extras.empty() ? 168.0 : static_cast<double>(sizes[8].x);
+        double tileH = _menu.extras.empty() ? static_cast<double>(kTileHeight) : static_cast<double>(sizes[8].y);
+        for (Int32 i = 0; i < lowerCount; ++i)
         {
-            const Int32 w = _lower[i].tiles[0] ? _lower[i].tiles[0]->GetBw() : static_cast<Int32>(lowerW);
-            const Int32 h = _lower[i].tiles[0] ? _lower[i].tiles[0]->GetBh() : kTileHeight;
-            const ButtonRect rect{-w / 2.0, listY, static_cast<double>(w), static_cast<double>(h)};
+            if (_lower[i].tiles[0])
+            {
+                tileW = std::max(tileW, static_cast<double>(_lower[i].tiles[0]->GetBw()));
+                tileH = std::max(tileH, static_cast<double>(_lower[i].tiles[0]->GetBh()));
+            }
+        }
+        const double totalLowerW = cols * tileW + (cols - 1) * kListGap;
+        double listBottom = listTop;
+        for (Int32 i = 0; i < lowerCount; ++i)
+        {
+            const Int32 col = i % cols;
+            const Int32 row = i / cols;
+            const ButtonRect rect{
+                -totalLowerW / 2.0 + col * (tileW + kListGap),
+                listTop + row * (tileH + kListGap),
+                tileW, tileH};
             _geom.lowerRects[i] = rect;
-            listY += h + kListGap;
+            listBottom = std::max(listBottom, rect.y + rect.height + kListGap);
             minX = std::min(minX, rect.x); maxX = std::max(maxX, rect.x + rect.width);
             maxY = std::max(maxY, rect.y + rect.height);
         }
 
         // Bottom "+ Add Lower / Drop command here" pill
-        const double addW = std::max(lowerW, 184.0);
+        const double addW = std::max(lowerCount > 0 ? std::min(totalLowerW, 240.0) : tileW, 184.0);
         const double addH = 30.0;
-        _geom.addLowerRect = {-addW / 2.0, listY + 4.0, addW, addH};
+        _geom.addLowerRect = {-addW / 2.0, listBottom + 4.0, addW, addH};
         minX = std::min(minX, _geom.addLowerRect.x);
         maxX = std::max(maxX, _geom.addLowerRect.x + _geom.addLowerRect.width);
         maxY = std::max(maxY, _geom.addLowerRect.y + _geom.addLowerRect.height);
@@ -436,13 +485,23 @@ public:
         _language = draft.language;
         _editable = editing.selected != 0;
         _canAddLower = canAddLower;
+        const Int32 prevHeight = _minHeight;
+        if (profile < 0 || profile >= static_cast<Int32>(draft.shortcutSets.size()))
+        {
+            _empty = true;
+            _hoverTarget = PreviewTarget{};
+            _selectedTarget = PreviewTarget{};
+            _geom = PreviewHitGeometry{};
+            _minHeight = 300;
+            return _minHeight != prevHeight;
+        }
+        _empty = false;
         const Int32 clampedProfile = ClampValue(profile, 0, Max(0, static_cast<Int32>(draft.shortcutSets.size()) - 1));
         const Vector accent = UiColor(clampedProfile < static_cast<Int32>(draft.shortcutSets.size()) ?
             draft.shortcutSets[clampedProfile].accent : DefaultSetAccent(clampedProfile));
         const Profile& menu = editing.MenuAt(clampedProfile, ClampValue(previewMode, 0, kModeCount - 1));
 
         const BaseContainer nextKey = BuildCacheKey(draft, menu, accent);
-        const Int32 prevHeight = _minHeight;
         if (nextKey != _cacheKey)
         {
             _settings = draft;
@@ -496,6 +555,15 @@ public:
         DrawSetPen(Rgb(42, 42, 42));
         for (Int32 gx = 24; gx < W; gx += 32) DrawLine(gx, 0, gx, H);
         for (Int32 gy = 24; gy < H; gy += 32) DrawLine(0, gy, W, gy);
+
+        if (_empty)
+        {
+            DrawLabel(*this, T("当前窗口暂无快捷键组合", "No shortcut sets in this window"),
+                W / 2, H / 2 - 12, Max(80, W - 32), kTextMuted, true, DRAWTEXT_HALIGN_CENTER);
+            DrawLabel(*this, T("请在左侧「快捷键组合」栏点「+ 新增」创建", "Click '+ Add' in Shortcut Sets on the left"),
+                W / 2, H / 2 + 14, Max(80, W - 32), kTextDim, false, DRAWTEXT_HALIGN_CENTER);
+            return;
+        }
 
         double scale = 1.0, ox = 0.0, oy = 0.0;
         ComputeTransform(W, scale, ox, oy);
@@ -617,20 +685,31 @@ public:
             _reorderLowerTarget != _reorderSource.index)
         {
             const ButtonRect& tr = _geom.lowerRects[_reorderLowerTarget];
-            const Bool after = _reorderLowerTarget > _reorderSource.index;
-            const double barMenuY = after ? (tr.y + tr.height + kListGap * 0.5) : (tr.y - kListGap * 0.5);
-            const Int32 bx1 = static_cast<Int32>(std::lround(ox + (tr.x - 6.0) * scale));
-            const Int32 bx2 = static_cast<Int32>(std::lround(ox + (tr.x + tr.width + 6.0) * scale));
-            const Int32 by = static_cast<Int32>(std::lround(oy + barMenuY * scale));
-            DrawSetPen(accentStroke);
-            DrawLine(bx1, by, bx2, by, 2.5);
-            FillCircle(*this, static_cast<Float>(bx1), static_cast<Float>(by), 3.5, accentStroke);
-            FillCircle(*this, static_cast<Float>(bx2), static_cast<Float>(by), 3.5, accentStroke);
+            if (_menu.lowerColumns <= 1)
+            {
+                const Bool after = _reorderLowerTarget > _reorderSource.index;
+                const double barMenuY = after ? (tr.y + tr.height + kListGap * 0.5) : (tr.y - kListGap * 0.5);
+                const Int32 bx1 = static_cast<Int32>(std::lround(ox + (tr.x - 6.0) * scale));
+                const Int32 bx2 = static_cast<Int32>(std::lround(ox + (tr.x + tr.width + 6.0) * scale));
+                const Int32 by = static_cast<Int32>(std::lround(oy + barMenuY * scale));
+                DrawSetPen(accentStroke);
+                DrawLine(bx1, by, bx2, by, 2.5);
+                FillCircle(*this, static_cast<Float>(bx1), static_cast<Float>(by), 3.5, accentStroke);
+                FillCircle(*this, static_cast<Float>(bx2), static_cast<Float>(by), 3.5, accentStroke);
+            }
+            else
+            {
+                Int32 sx, sy, sw, sh;
+                toScreenRect(tr, sx, sy, sw, sh);
+                StrokeRoundedRect(*this, sx - 2, sy - 2, sw + 4, sh + 4,
+                    static_cast<Float>(_settings.style.corner * scale + 2.0), accentStroke, 2.0);
+            }
         }
     }
 
     Int32 Message(const BaseContainer& msg, BaseContainer& result) override
     {
+        if (_empty) return GeUserArea::Message(msg, result);
         const Int32 id = msg.GetId();
         if (id == BFM_GETCURSORINFO)
         {
@@ -733,6 +812,7 @@ public:
 
     Bool InputEvent(const BaseContainer& msg) override
     {
+        if (_empty) return false;
         if (msg.GetInt32(BFM_INPUT_DEVICE) != BFM_INPUT_MOUSE) return false;
         const Int32 channel = msg.GetInt32(BFM_INPUT_CHANNEL);
         if (channel != BFM_INPUT_MOUSELEFT && channel != BFM_INPUT_MOUSERIGHT) return false;
@@ -786,7 +866,7 @@ public:
                     const double dragPy = (curY - oy) / scale;
                     if (hit.kind == PreviewTargetKind::Lower)
                     {
-                        const Int32 nextIdx = ComputeLowerDropIndex(_geom, dragPy);
+                        const Int32 nextIdx = ComputeLowerDropIndex(_geom, dragPx, dragPy);
                         if (nextIdx != _reorderLowerTarget)
                         {
                             _reorderLowerTarget = nextIdx;

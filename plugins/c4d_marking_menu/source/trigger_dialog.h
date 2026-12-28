@@ -159,6 +159,7 @@ class TriggerDialog : public AsyncDialog
 
     String _nameZh, _nameEn;
     TriggerBinding _trigger;
+    Int32 _windowBit = kWinViewport;
     Vector _accent;
     std::vector<TriggerBinding> _others;
     Int32 _language = 0;
@@ -188,15 +189,18 @@ class TriggerDialog : public AsyncDialog
 
     Bool HasDuplicateTrigger() const
     {
-        return std::find(_others.begin(), _others.end(), _trigger) != _others.end();
+        for (const auto& o : _others)
+            if (o == _trigger) return true;
+        return false;
     }
 
     void UpdateSummary()
     {
         ReadFields();
         const String title = _creating ? T("新增快捷键组合", "Add Shortcut Set") : T("修改快捷键组合", "Edit Shortcut Trigger");
-        const String trig = TriggerText(_trigger, _language);
-        _header.Sync(title, T("支持自定义按住键、修饰键与鼠标侧键（X1 / X2）", "Supports custom hold keys, modifiers, and side mouse buttons (X1 / X2)"), trig);
+        const String trig = WindowScopeText(_windowBit, _language) + String(" · ") + TriggerText(_trigger, _language);
+        _header.Sync(title, T("支持中键 / 侧键与按住键盘键，各窗口快捷键彼此完全独立",
+            "Supports MMB / X1 / X2 and hold keys; each window has independent shortcut sets"), trig);
         _header.Redraw();
 
         _holdKeyStatus.Sync(_trigger.holdKeyVk, _language);
@@ -213,7 +217,8 @@ class TriggerDialog : public AsyncDialog
         }
         else if (duplicate)
         {
-            status = T("错误：已有另一组快捷键使用了完全相同的触发方式。", "Error: Another shortcut set already uses this exact trigger.");
+            status = T("错误：当前窗口已有另一组快捷键使用了相同触发方式。",
+                "Error: Another shortcut set in this window already uses this trigger.");
         }
         else if (_trigger.mouse == kMouseRight && (_trigger.modifiers & kModAlt) && _trigger.holdKeyVk == 0)
         {
@@ -221,7 +226,8 @@ class TriggerDialog : public AsyncDialog
         }
         else if (IsPlainRightClick(_trigger))
         {
-            status = T("提示：纯右键会接管 C4D 滑动加选；改用 X+右键 或侧键可保留原生滑动加选。", "Tip: Plain RMB overrides drag-select. Use X+RMB or side button to keep it.");
+            status = T("提示：此快捷键仅作用于「", "Note: Applies only to \"") + WindowScopeText(_windowBit, _language) +
+                T("」，不影响其他窗口。", "\" without affecting other windows.");
         }
         else
         {
@@ -233,10 +239,11 @@ class TriggerDialog : public AsyncDialog
         }, _capturing ? T("按 Backspace 可清除按住键", "Press Backspace to clear hold key") : T("点击按键网格选择，或点左侧直接按键盘录入", "Click a key below or capture from keyboard"), ui::kCard);
         _captureStrip.Redraw();
 
+        const Bool blocked = duplicate || _capturing;
         _footer.Sync(status, {
             {IDC_CANCEL, T("取消", "Cancel"), false, true, 88},
-            {IDC_OK, T("确定", "OK"), true, !duplicate && !_capturing, 96}
-        }, duplicate || _capturing, duplicate || _capturing);
+            {IDC_OK, T("确定", "OK"), true, !blocked, 96}
+        }, blocked, blocked);
         _footer.Redraw();
     }
 
@@ -268,6 +275,7 @@ class TriggerDialog : public AsyncDialog
 public:
     TriggerDialog(const ShortcutSet& source, const std::vector<TriggerBinding>& otherTriggers, Int32 language, Bool creating)
         : _nameZh(source.nameZh), _nameEn(source.nameEn), _trigger(NormalizeTrigger(source.trigger)),
+          _windowBit(SingleWindowBit(source.windowMask)),
           _accent(UiColor(source.accent)), _others(otherTriggers), _language(language), _creating(creating)
     {
         DialogLanguage(language);
@@ -300,6 +308,7 @@ public:
     const String& NameZh() const { return _nameZh; }
     const String& NameEn() const { return _nameEn; }
     const TriggerBinding& Trigger() const { return _trigger; }
+    Int32 WindowBit() const { return _windowBit; }
     const Vector& Accent() const { return _accent; }
 
     Bool CreateLayout() override
@@ -311,16 +320,18 @@ public:
         GroupBorderSpace(0, 0, 0, 0); GroupSpace(0, 0);
         SetDefaultColor(TD_FRAME, COLOR_BG, ui::kCanvas);
 
-        _header.Sync(title, T("支持自定义按住键、修饰键与鼠标侧键（X1 / X2）", "Supports custom hold keys, modifiers, and side mouse buttons (X1 / X2)"), TriggerText(_trigger, _language));
+        _header.Sync(title, T("支持中键 / 侧键与按住键盘键，各窗口快捷键彼此完全独立",
+            "Supports MMB / X1 / X2 and hold keys; each window has independent shortcut sets"),
+            WindowScopeText(_windowBit, _language) + String(" · ") + TriggerText(_trigger, _language));
         AddUserArea(TD_HEADER, BFH_SCALEFIT | BFV_TOP, 0, SizePix(54));
         AttachUserArea(_header, TD_HEADER);
 
         GroupBegin(TD_BODY, BFH_SCALEFIT | BFV_SCALEFIT, 1, 0, String(), 0);
-        GroupBorderSpace(16, 14, 16, 14); GroupSpace(0, 12);
+        GroupBorderSpace(14, 10, 14, 10); GroupSpace(0, 10);
         SetDefaultColor(TD_BODY, COLOR_BG, ui::kCanvas);
 
         GroupBegin(TD_CARD_NAME, BFH_SCALEFIT | BFV_TOP, 2, 0, String(), ui::RoundedGroupFlag());
-        GroupBorderSpace(14, 12, 14, 12); GroupSpace(12, 8);
+        GroupBorderSpace(12, 10, 12, 10); GroupSpace(12, 6);
         ui::StyleDarkCard(*this, TD_CARD_NAME, ui::kCard);
         AddStaticText(0, BFH_LEFT | BFV_CENTER, 0, 0, T("中文名称（留空自动）", "Chinese Name (Auto)"), 0);
         AddEditText(TD_NAME_ZH, BFH_SCALEFIT, 220);
@@ -336,11 +347,11 @@ public:
         GroupEnd();
 
         GroupBegin(TD_CARD_TRIG, BFH_SCALEFIT | BFV_TOP, 1, 0, String(), ui::RoundedGroupFlag());
-        GroupBorderSpace(14, 12, 14, 12); GroupSpace(0, 8);
+        GroupBorderSpace(12, 10, 12, 10); GroupSpace(0, 6);
         ui::StyleDarkCard(*this, TD_CARD_TRIG, ui::kCard);
 
         GroupBegin(TD_TRIG_TOP, BFH_SCALEFIT | BFV_TOP, 2, 0, String(), 0);
-        GroupSpace(12, 8);
+        GroupSpace(12, 6);
         SetDefaultColor(TD_TRIG_TOP, COLOR_BG, ui::kCard);
 
         AddStaticText(0, BFH_LEFT | BFV_CENTER, 0, 0, T("触发鼠标键", "Mouse Button"), 0);
@@ -367,7 +378,7 @@ public:
         AttachUserArea(_captureStrip, TD_KEY_ROW);
         GroupEnd(); // TD_TRIG_TOP
 
-        AddUserArea(TD_HOLDKEY_GRID, BFH_SCALEFIT | BFV_TOP, 0, SizePix(156));
+        AddUserArea(TD_HOLDKEY_GRID, BFH_SCALEFIT | BFV_TOP, 0, SizePix(148));
         AttachUserArea(_holdKeyGrid, TD_HOLDKEY_GRID);
 
         GroupEnd(); // TD_CARD_TRIG
@@ -383,6 +394,7 @@ public:
 
     Bool InitValues() override
     {
+        TrackOwnWindowHandle();
         SetString(TD_NAME_ZH, _nameZh);
         SetString(TD_NAME_EN, _nameEn);
         SetInt32(TD_MOUSE, _trigger.mouse);

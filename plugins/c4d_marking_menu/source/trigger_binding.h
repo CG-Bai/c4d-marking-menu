@@ -173,6 +173,39 @@ int FindBestTriggerMatch(const std::vector<TriggerBinding>& triggers, const std:
     return bestIndex;
 }
 
+// Window-aware trigger matcher: prefers higher trigger specificity first, then narrower window scope
+// (e.g., a Node Editor-specific RMB set overrides an All-Windows RMB set inside Node Editor).
+template<class IsKeyDown>
+int FindBestTriggerMatchForWindow(const std::vector<TriggerBinding>& triggers,
+    const std::vector<bool>& enabled,
+    const std::vector<int>& setWindowMasks,
+    int activeWindowBit,
+    int activeMouse,
+    int activeModifiers,
+    IsKeyDown isKeyDown)
+{
+    int bestIndex = -1;
+    int bestScore = -1;
+    const size_t count = std::min({triggers.size(), enabled.size(), setWindowMasks.size()});
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (!enabled[i]) continue;
+        const int mask = setWindowMasks[i] & 0xFFFF;
+        if (activeWindowBit != 0 && (mask & activeWindowBit) == 0) continue;
+        if (!TriggerMatches(triggers[i], activeMouse, activeModifiers, isKeyDown)) continue;
+        int bits = 0;
+        for (int m = mask; m != 0; m &= (m - 1)) ++bits;
+        const int winSpec = bits > 0 ? (17 - bits) : 0;
+        const int score = TriggerSpecificity(triggers[i]) * 32 + winSpec;
+        if (score > bestScore)
+        {
+            bestScore = score;
+            bestIndex = static_cast<int>(i);
+        }
+    }
+    return bestIndex;
+}
+
 inline TriggerBinding DefaultTriggerForIndex(int index)
 {
     if (index == 0) return {kMouseRight, kModNone, 0};
@@ -185,8 +218,17 @@ inline TriggerBinding DefaultTriggerForIndex(int index)
     return {kMouseX2, kModNone, 0};
 }
 
-inline TriggerBinding SuggestNextTrigger(const std::vector<TriggerBinding>& existing)
+inline TriggerBinding SuggestNextTrigger(const std::vector<TriggerBinding>& existing, bool preferPlainRight = false)
 {
+    if (preferPlainRight)
+    {
+        const TriggerBinding plain{kMouseRight, kModNone, 0};
+        if (std::find(existing.begin(), existing.end(), plain) == existing.end()) return plain;
+        const TriggerBinding ctrl{kMouseRight, kModCtrl, 0};
+        if (std::find(existing.begin(), existing.end(), ctrl) == existing.end()) return ctrl;
+        const TriggerBinding shift{kMouseRight, kModShift, 0};
+        if (std::find(existing.begin(), existing.end(), shift) == existing.end()) return shift;
+    }
     const TriggerBinding candidates[] = {
         {kMouseRight, kModNone, 'X'},
         {kMouseRight, kModNone, 'Z'},

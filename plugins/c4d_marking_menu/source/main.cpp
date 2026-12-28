@@ -14,6 +14,8 @@
 #include "submenu_layout.h"
 #include "native_overlay.h"
 #include "native_mouse_hook.h"
+#include "panel_region_tracker.h"
+#include "update_dialog.h"
 #include <array>
 #include <cwchar>
 
@@ -24,6 +26,8 @@ struct PendingCommand { Int32 action = 0, subId = 0; BaseDocument* document = nu
 struct PendingNativeTrigger
 {
     Bool active = false;
+    Bool inViewport = true;
+    int windowCategory = kWinViewport;
     int mouse = -1;
     int vk = 0;
     Int32 profile = -1;
@@ -33,20 +37,42 @@ struct PendingNativeTrigger
     BaseDocument* document = nullptr;
     BaseDraw* view = nullptr;
     HWND hwnd = nullptr;
+    WPARAM origWParam = 0;
+    LPARAM clientLParam = 0;
+};
+struct PendingPanelSample
+{
+    Bool active = false;
+    HWND rootHwnd = nullptr;
+    HWND msgHwnd = nullptr;
+    POINT screenPt{};
+    POINT clientPt{};
+    Int32 prevMgrId = 0;
+    Bool hasViewportRect = false;
+    ButtonRect viewportClientRect{};
 };
 Settings* g_settings = nullptr;
 InputStatus* g_inputStatus = nullptr;
 ButtonFunctionClipboard<Slot>* g_buttonClipboard = nullptr;
+PanelRegionTracker* g_panelTracker = nullptr;
+PendingPanelSample g_pendingPanelSample;
+UInt32 g_lastPanelMapSaveAt = 0;
 PendingCommand g_pending;
 PendingNativeTrigger g_nativeTrigger;
 HHOOK g_mouseHook = nullptr;
 Bool g_nativeDragActive = false;
 int g_swallowUpMouse = -1;
 UInt32 g_swallowUpDeadline = 0;
+HWND g_replayRightClickHwnd = nullptr;
+UInt32 g_replayRightClickUntil = 0;
 std::vector<HWND> g_viewportHwnds;
 Bool g_previewActive = false;
 UInt32 g_previewEnd = 0;
 BaseDocument* g_previewDocument = nullptr;
+std::unique_ptr<UpdateDialog> g_updateDialog;
+Bool g_startupUpdateScheduled = false;
+UInt32 g_startupUpdateAt = 0;
+uint64_t g_updateUiRevision = 0;
 
 inline bool IsVirtualKeyDown(int vk)
 {
@@ -58,6 +84,261 @@ inline int ActiveModifiersWin32()
     return ((GetAsyncKeyState(VK_CONTROL) & 0x8000) ? kModCtrl : 0) |
         ((GetAsyncKeyState(VK_SHIFT) & 0x8000) ? kModShift : 0) |
         ((GetAsyncKeyState(VK_MENU) & 0x8000) ? kModAlt : 0);
+}
+
+inline bool IsOwnPluginWindow(HWND hwnd, POINT pt)
+{
+    if (!hwnd) return false;
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    for (void* raw : OwnPluginDialogHandles())
+    {
+        HWND own = reinterpret_cast<HWND>(raw);
+        if (!own || !IsWindow(own) || !IsWindowVisible(own)) continue;
+        if (own == hwnd || IsChild(own, hwnd)) return true;
+        // Floating top-level plugin dialog: compare root HWND.
+        if (GetParent(own) == nullptr)
+        {
+            if (own == root) return true;
+        }
+        else
+        {
+            // Docked plugin dialog inside C4D main window: check exact screen bounds so
+            // docked sibling managers (Objects/Attributes/Materials) are never blocked.
+            RECT rc{};
+            if (GetWindowRect(own, &rc) && PtInRect(&rc, pt)) return true;
+        }
+    }
+    return false;
+}
+
+inline std::wstring GetWindowTitleChainWide(HWND hwnd)
+{
+    if (!hwnd || !IsWindow(hwnd)) return {};
+    std::wstring fallback;
+    HWND cur = hwnd;
+    for (int depth = 0; cur && IsWindow(cur) && depth < 6; ++depth)
+    {
+        wchar_t buf[256] = {};
+        const int len = GetWindowTextW(cur, buf, 255);
+        if (len > 0)
+        {
+            std::wstring title(buf, static_cast<size_t>(len));
+            const std::wstring low = LowerWide(title);
+            if (low.find(L"cinema 4d") == std::wstring::npos)
+            {
+                if (fallback.empty()) fallback = title;
+                const int cat = ClassifyC4DWindow(L"", title, false);
+                if (cat != 0 && cat != kWinOther) return title;
+            }
+        }
+        HWND parent = GetParent(cur);
+        if (!parent || parent == cur) break;
+        cur = parent;
+    }
+    return fallback;
+}
+
+inline std::wstring StringToWide(const String& s)
+{
+    const Int32 len = s.GetLength();
+    if (len <= 0) return {};
+    std::wstring out;
+    out.reserve(static_cast<size_t>(len));
+    for (Int32 i = 0; i < len; ++i) out.push_back(static_cast<wchar_t>(s[i]));
+    return out;
+}
+
+inline Int32 GetActiveManagerIdRaw()
+{
+#if API_VERSION >= 2023200
+    if (C4DOS_Ge && C4DOS_Ge->GetActiveManagerId)
+        return C4DOS_Ge->GetActiveManagerId();
+#endif
+    return 0;
+}
+
+inline std::wstring GetActiveManagerNameWide()
+{
+    const Int32 mgrId = GetActiveManagerIdRaw();
+    if (mgrId != 0)
+    {
+        BasePlugin* bp = FindPlugin(mgrId, PLUGINTYPE::MANAGERINFORMATION);
+        if (!bp) bp = FindPlugin(mgrId, PLUGINTYPE::ANY);
+        if (bp)
+        {
+            std::wstring out = StringToWide(bp->GetName());
+            if (!out.empty()) return out;
+        }
+        std::wstring cmdName = StringToWide(GetCommandName(mgrId));
+        if (!cmdName.empty()) return cmdName;
+    }
+    return {};
+}
+
+inline std::wstring GetCurrentLayoutKeyWide()
+{
+#if API_VERSION >= 2023200
+    if (C4DOS_Ge && C4DOS_Ge->GetCurrentLayout)
+    {
+        const Filename fn = C4DOS_Ge->GetCurrentLayout();
+        return StringToWide(fn.GetFileString());
+    }
+#endif
+    return {};
+}
+
+inline BaseDraw* FindViewportAtPoint(BaseDocument* doc, POINT pt);
+
+inline Bool GetViewportClientRect(BaseDocument* doc, HWND rootHwnd, ButtonRect& out)
+{
+    if (!doc || !rootHwnd || !IsWindow(rootHwnd)) return false;
+    Bool found = false;
+    double minX = 1e30, minY = 1e30, maxX = -1e30, maxY = -1e30;
+    const Int32 count = doc->GetBaseDrawCount();
+    for (Int32 i = 0; i < count; ++i)
+    {
+        BaseDraw* bd = doc->GetBaseDraw(i);
+        if (!bd) continue;
+        ButtonRect sr{};
+        if (!ViewportScreenRect(bd, sr) || sr.width <= 16.0 || sr.height <= 16.0) continue;
+        POINT tl{static_cast<LONG>(std::lround(sr.x)), static_cast<LONG>(std::lround(sr.y))};
+        POINT br{static_cast<LONG>(std::lround(sr.x + sr.width)), static_cast<LONG>(std::lround(sr.y + sr.height))};
+        if (!ScreenToClient(rootHwnd, &tl) || !ScreenToClient(rootHwnd, &br)) continue;
+        minX = std::min(minX, static_cast<double>(tl.x));
+        minY = std::min(minY, static_cast<double>(tl.y));
+        maxX = std::max(maxX, static_cast<double>(br.x));
+        maxY = std::max(maxY, static_cast<double>(br.y));
+        found = true;
+    }
+    if (!found || maxX <= minX + 16.0 || maxY <= minY + 16.0) return false;
+    out = {minX, minY, maxX - minX, maxY - minY};
+    return true;
+}
+
+inline void LoadPanelRegionMap()
+{
+    if (!g_panelTracker) return;
+    const BaseContainer* bc = GetWorldPluginData(kDispatcherId);
+    if (!bc || bc->GetInt32(1) != 1) return;
+    const Int32 slotCount = ClampValue(bc->GetInt32(2), 0, 8);
+    std::vector<PanelLayoutSlot> slots;
+    slots.reserve(static_cast<size_t>(slotCount));
+    for (Int32 i = 0; i < slotCount; ++i)
+    {
+        const BaseContainer* sbc = bc->GetContainerInstance(100 + i);
+        if (!sbc) continue;
+        PanelLayoutSlot slot;
+        slot.layoutKey = StringToWide(sbc->GetString(1));
+        slot.clientW = sbc->GetInt32(2);
+        slot.clientH = sbc->GetInt32(3);
+        if (slot.clientW < 200 || slot.clientH < 200) continue;
+        const Int32 pCount = ClampValue(sbc->GetInt32(4), 0, 16);
+        for (Int32 p = 0; p < pCount; ++p)
+        {
+            const BaseContainer* pbc = sbc->GetContainerInstance(100 + p);
+            if (!pbc) continue;
+            PanelRect r;
+            r.category = pbc->GetInt32(1) & kWinAll;
+            r.minX = pbc->GetFloat(2);
+            r.minY = pbc->GetFloat(3);
+            r.maxX = pbc->GetFloat(4);
+            r.maxY = pbc->GetFloat(5);
+            r.samples = Max(1, pbc->GetInt32(6, 1));
+            if (r.valid()) slot.panels.push_back(r);
+        }
+        if (!slot.panels.empty()) slots.push_back(std::move(slot));
+    }
+    g_panelTracker->LoadSlots(std::move(slots));
+}
+
+inline void SavePanelRegionMap(Bool force = false)
+{
+    if (!g_panelTracker) return;
+    const UInt32 now = static_cast<UInt32>(GeGetTimer());
+    if (!force && static_cast<Int32>(now - g_lastPanelMapSaveAt) < 3000) return;
+    if (!g_panelTracker->ConsumeDirty()) return;
+    g_lastPanelMapSaveAt = now;
+
+    BaseContainer bc;
+    bc.SetInt32(1, 1);
+    const auto& slots = g_panelTracker->Slots();
+    const Int32 slotCount = Min(static_cast<Int32>(slots.size()), 8);
+    bc.SetInt32(2, slotCount);
+    for (Int32 i = 0; i < slotCount; ++i)
+    {
+        const auto& slot = slots[i];
+        BaseContainer sbc;
+        String keyStr;
+        for (wchar_t ch : slot.layoutKey) keyStr += String(1, static_cast<Utf32Char>(ch));
+        sbc.SetString(1, keyStr);
+        sbc.SetInt32(2, slot.clientW);
+        sbc.SetInt32(3, slot.clientH);
+        const Int32 pCount = Min(static_cast<Int32>(slot.panels.size()), 16);
+        sbc.SetInt32(4, pCount);
+        for (Int32 p = 0; p < pCount; ++p)
+        {
+            const auto& r = slot.panels[p];
+            BaseContainer pbc;
+            pbc.SetInt32(1, r.category);
+            pbc.SetFloat(2, r.minX);
+            pbc.SetFloat(3, r.minY);
+            pbc.SetFloat(4, r.maxX);
+            pbc.SetFloat(5, r.maxY);
+            pbc.SetInt32(6, r.samples);
+            sbc.SetContainer(100 + p, pbc);
+        }
+        bc.SetContainer(100 + i, sbc);
+    }
+    SetWorldPluginData(kDispatcherId, bc, false);
+}
+
+inline void FlushPendingPanelSample()
+{
+    if (!g_pendingPanelSample.active || !g_panelTracker) return;
+    const PendingPanelSample sample = g_pendingPanelSample;
+    g_pendingPanelSample = PendingPanelSample();
+    if (!sample.rootHwnd || !IsWindow(sample.rootHwnd)) return;
+
+    RECT rc{};
+    if (!GetClientRect(sample.rootHwnd, &rc)) return;
+    const int clientW = rc.right - rc.left;
+    const int clientH = rc.bottom - rc.top;
+    g_panelTracker->SyncContext(GetCurrentLayoutKeyWide(), clientW, clientH);
+
+    const Int32 curMgrId = GetActiveManagerIdRaw();
+    const std::wstring mgrName = GetActiveManagerNameWide();
+    const int cat = ClassifyC4DWindow(mgrName, L"", false);
+    if (cat != 0 && cat != kWinViewport && cat != kWinOther)
+    {
+        const bool mgrChanged = (curMgrId != 0 && curMgrId != sample.prevMgrId);
+        g_panelTracker->RecordObservation(
+            static_cast<double>(sample.clientPt.x),
+            static_cast<double>(sample.clientPt.y),
+            cat,
+            mgrChanged,
+            sample.hasViewportRect ? &sample.viewportClientRect : nullptr);
+        SavePanelRegionMap(false);
+    }
+}
+
+inline void SchedulePanelSample(BaseDocument* doc, HWND msgHwnd, POINT screenPt)
+{
+    if (!doc || !msgHwnd || !IsWindow(msgHwnd) || !g_panelTracker || !HostInForeground()) return;
+    if (IsOwnPluginWindow(msgHwnd, screenPt)) return;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(msgHwnd, &pid);
+    if (pid != GetCurrentProcessId()) return;
+    HWND root = GetAncestor(msgHwnd, GA_ROOT);
+    if (!root || GetWindow(root, GW_OWNER) != nullptr) return;
+    if (SendMessageW(root, WM_NCHITTEST, 0, MAKELPARAM(screenPt.x, screenPt.y)) != HTCLIENT) return;
+    if (FindViewportAtPoint(doc, screenPt) != nullptr) return;
+
+    POINT clientPt = screenPt;
+    if (!ScreenToClient(root, &clientPt)) return;
+    ButtonRect vpRect{};
+    const Bool hasVp = GetViewportClientRect(doc, root, vpRect);
+    g_pendingPanelSample = {true, root, msgHwnd, screenPt, clientPt, GetActiveManagerIdRaw(), hasVp, vpRect};
+    SpecialEventAdd(kDispatcherId);
 }
 
 inline void RegisterViewportHwnd(HWND hwnd)
@@ -113,25 +394,83 @@ inline BaseDraw* FindViewportAtPoint(BaseDocument* doc, POINT pt)
 inline BaseDraw* FindViewportForNativeClick(BaseDocument* doc, HWND msgHwnd, POINT pt)
 {
     if (!doc || !msgHwnd || !IsWindow(msgHwnd) || !HostInForeground()) return nullptr;
+    // Strictly check geometric viewport bounds: in Cinema 4D, docked panels (Objects,
+    // Attributes, Materials, etc.) share the main window HWND with the 3D Viewport,
+    // so an HWND match alone must never classify a non-viewport click as Viewport.
+    BaseDraw* hitBd = FindViewportAtPoint(doc, pt);
+    if (!hitBd) return nullptr;
+    HWND atPt = WindowFromPoint(pt);
+    if (atPt && GetAncestor(atPt, GA_ROOT) != GetAncestor(msgHwnd, GA_ROOT)) return nullptr;
+    HWND root = GetAncestor(msgHwnd, GA_ROOT);
+    if (!root || GetWindow(root, GW_OWNER) != nullptr) return nullptr;
+    return hitBd;
+}
+
+inline int DetectClickWindowCategory(BaseDocument* doc, HWND msgHwnd, POINT pt, BaseDraw*& outHitBd)
+{
+    outHitBd = nullptr;
+    if (!doc || !msgHwnd || !IsWindow(msgHwnd) || !HostInForeground()) return 0;
+    if (IsOwnPluginWindow(msgHwnd, pt)) return 0;
     wchar_t cls[64] = {};
     if (GetClassNameW(msgHwnd, cls, 64) > 0)
     {
         if (std::wcscmp(cls, L"#32768") == 0 || std::wcscmp(cls, L"#32770") == 0 ||
+            std::wcscmp(cls, L"ComboLBox") == 0 || std::wcscmp(cls, L"tooltips_class32") == 0 ||
             std::wcscmp(cls, L"Baibai.Cinema4D.MarkingMenuOverlay.015") == 0)
-            return nullptr;
+            return 0;
     }
-    BaseDraw* hitBd = FindViewportAtPoint(doc, pt);
-    if (IsKnownViewportHwnd(msgHwnd))
+    DWORD pid = 0;
+    GetWindowThreadProcessId(msgHwnd, &pid);
+    if (pid != GetCurrentProcessId()) return 0;
+
+    HWND atPt = WindowFromPoint(pt);
+    if (atPt && IsOwnPluginWindow(atPt, pt)) return 0;
+    if (atPt && GetAncestor(atPt, GA_ROOT) != GetAncestor(msgHwnd, GA_ROOT)) return 0;
+
+    // Check explicit non-main-frame window titles first so floating panels (e.g. Picture Viewer,
+    // floating Node Editor, floating Timeline) overlapping the 3D Viewport are never misclassified as Viewport.
+    std::wstring winTitle = GetWindowTitleChainWide(msgHwnd);
+    if (winTitle.empty() && atPt && atPt != msgHwnd) winTitle = GetWindowTitleChainWide(atPt);
+    if (!winTitle.empty())
     {
-        HWND atPt = WindowFromPoint(pt);
-        if (atPt && atPt != msgHwnd && !IsKnownViewportHwnd(atPt)) return nullptr;
-        return hitBd ? hitBd : doc->GetActiveBaseDraw();
+        const int titleCat = ClassifyC4DWindow(L"", winTitle, false);
+        if (titleCat != 0 && titleCat != kWinOther)
+        {
+            outHitBd = doc->GetActiveBaseDraw();
+            return titleCat;
+        }
     }
-    if (!hitBd) return nullptr;
-    if (WindowFromPoint(pt) != msgHwnd) return nullptr;
-    HWND root = GetAncestor(msgHwnd, GA_ROOT);
-    if (!root || GetWindow(root, GW_OWNER) != nullptr) return nullptr;
-    return hitBd;
+
+    if (BaseDraw* vp = FindViewportForNativeClick(doc, msgHwnd, pt))
+    {
+        outHitBd = vp;
+        return kWinViewport;
+    }
+
+    outHitBd = doc->GetActiveBaseDraw();
+    const std::wstring mgrName = GetActiveManagerNameWide();
+    const int activeCat = ClassifyC4DWindow(mgrName, winTitle, false);
+    if (g_panelTracker)
+    {
+        HWND root = GetAncestor(msgHwnd, GA_ROOT);
+        if (root && GetWindow(root, GW_OWNER) == nullptr)
+        {
+            RECT rc{};
+            POINT clientPt = pt;
+            if (GetClientRect(root, &rc) && ScreenToClient(root, &clientPt))
+            {
+                g_panelTracker->SyncContext(GetCurrentLayoutKeyWide(), rc.right - rc.left, rc.bottom - rc.top);
+                ButtonRect vpRect{};
+                const Bool hasVp = GetViewportClientRect(doc, root, vpRect);
+                return g_panelTracker->ResolveCategory(
+                    static_cast<double>(clientPt.x),
+                    static_cast<double>(clientPt.y),
+                    activeCat,
+                    hasVp ? &vpRect : nullptr);
+            }
+        }
+    }
+    return activeCat;
 }
 
 void InputResult(const Char* zh, const Char* en)
@@ -198,12 +537,15 @@ class MenuSession
     {
         if (bmp) { _overlay.Uncache(bmp); BaseBitmap::Free(bmp); }
     }
-    Bool ConfigureScreen(BaseDraw* view, double x, double y)
+    Bool ConfigureScreen(BaseDraw* view, double x, double y, Bool isViewport = true)
     {
         _originX = x; _originY = y; _displayFailed = false;
         double windowScale = 0.0;
-        if (!ViewportScreenRect(view, _viewScreen, &windowScale)) return false;
-        return _overlay.Configure(x, y, _work, _dpiScale, windowScale);
+        const Bool gotViewport = view && ViewportScreenRect(view, _viewScreen, &windowScale);
+        if (isViewport && !gotViewport) return false;
+        if (!_overlay.Configure(x, y, _work, _dpiScale, windowScale)) return false;
+        if (!isViewport || !gotViewport) _viewScreen = _work;
+        return true;
     }
     void ReadPointer(double& screenX, double& screenY)
     {
@@ -342,7 +684,7 @@ class MenuSession
         std::vector<MenuOffset> lowerSizes(sizes.begin() + 8, sizes.end());
         const Int32 footerHeight = ScaleByDpi(28, _dpiScale, 28);
         _extras = LowerButtonsOnScreen(lowerSizes, listTop,
-            _work.height - ScaleByDpi(16, _dpiScale, 16) - (_radius + maxHeight / 2) - listTop - ScaleByDpi(44, _dpiScale, 44), listGap);
+            _work.height - ScaleByDpi(16, _dpiScale, 16) - (_radius + maxHeight / 2) - listTop - ScaleByDpi(44, _dpiScale, 44), listGap, menu.lowerColumns);
         double minX = 0, minY = 0, maxX = 0, maxY = 0;
         for (Int32 i = 0; i < static_cast<Int32>(_slots.size()); ++i)
         {
@@ -390,7 +732,7 @@ class MenuSession
     void OpenPopup(Int32 parent)
     {
         ClearPopup();
-        if (parent < 0 || parent >= static_cast<Int32>(_slots.size()) || !_view) return;
+        if (parent < 0 || parent >= static_cast<Int32>(_slots.size())) return;
         const Slot& menu = _slots[parent];
         AutoAlloc<GeClipMap> measure;
         if (!measure || measure->Init(1, 1, 32) != IMAGERESULT::OK) return;
@@ -522,6 +864,7 @@ public:
         if (g_inputStatus) ++g_inputStatus->rightClicks;
         if (!g_settings || !g_settings->enabled || !doc || !bd || !win || !g_inputStatus)
         { InputResult("菜单未启用", "Menu disabled"); return false; }
+        if (!IsWindowCategoryEnabled(g_settings->windowMask & g_settings->addedWindowsMask, kWinViewport)) return false;
 
         Int32 qualifiers = msg.GetInt32(BFM_INPUT_QUALIFIER);
         BaseContainer keyboard;
@@ -535,14 +878,18 @@ public:
         const UInt64 revision = g_settingsRevision;
         std::vector<TriggerBinding> triggers;
         std::vector<bool> enabled;
+        std::vector<int> windowMasks;
         triggers.reserve(settings.shortcutSets.size());
         enabled.reserve(settings.shortcutSets.size());
+        windowMasks.reserve(settings.shortcutSets.size());
         for (const auto& set : settings.shortcutSets)
         {
             triggers.push_back(set.trigger);
             enabled.push_back(set.modes[mode].enabled != 0);
+            windowMasks.push_back(set.windowMask);
         }
-        const Int32 profile = FindBestTriggerMatch(triggers, enabled, activeMouse, activeMods, IsVirtualKeyDown);
+        const Int32 profile = FindBestTriggerMatchForWindow(
+            triggers, enabled, windowMasks, kWinViewport, activeMouse, activeMods, IsVirtualKeyDown);
         if (profile < 0) return false;
 
         const TriggerBinding matchedTrigger = settings.shortcutSets[profile].trigger;
@@ -616,7 +963,7 @@ public:
         if (!crossed)
         {
             ClearPopup();
-            const Bool native = IsPlainRightClick(matchedTrigger) && settings.keepClick;
+            const Bool native = IsPlainRightClick(matchedTrigger) && KeepClickForWindow(settings, kWinViewport);
             if (native) InputResult("短按：打开原生菜单", "Short click: Native menu");
             else InputResult("中心取消", "Cancelled at center");
             return !native;
@@ -637,18 +984,18 @@ public:
         return true;
     }
 
-    // Handles MMB / Mouse X1 / Mouse X2 viewport triggers captured via Win32 WH_GETMESSAGE,
-    // because Cinema 4D's SceneHookData::MouseInput does not dispatch MMB or X1/X2 events.
+    // Handles MMB / Mouse X1 / Mouse X2 in the 3D Viewport AND all buttons (RMB / MMB / X1 / X2)
+    // in non-viewport Cinema 4D managers (Objects, Attributes, Materials, Timeline, Nodes, etc.).
     void RunNativeMouseSession(const PendingNativeTrigger& trig)
     {
-        if (!g_settings || !g_settings->enabled || !trig.document || trig.document != GetActiveDocument() || !trig.view)
+        if (!g_settings || !g_settings->enabled || !trig.document || trig.document != GetActiveDocument())
             return;
 
         if (g_inputStatus) ++g_inputStatus->rightClicks;
         InputResult("已捕获快捷触发", "Shortcut captured");
         StopPreview();
 
-        if (!ConfigureScreen(trig.view, trig.originX, trig.originY))
+        if (!ConfigureScreen(trig.view, trig.originX, trig.originY, trig.inViewport))
         {
             InputResult("浮层不可用：保留原生行为", "Overlay unavailable: Native behavior");
             return;
@@ -656,6 +1003,8 @@ public:
 
         const Settings settings = *g_settings;
         const UInt64 revision = g_settingsRevision;
+        const Int32 clampedProfile = ClampValue(trig.profile, 0, Max(0, static_cast<Int32>(settings.shortcutSets.size()) - 1));
+        const TriggerBinding matchedTrigger = settings.shortcutSets[clampedProfile].trigger;
         _preview = false;
         g_previewActive = false;
         _dx = _dy = 0;
@@ -665,7 +1014,7 @@ public:
 
         Bool prepared = false;
         const auto ensurePrepared = [&]() {
-            if (!prepared) { Prepare(settings, trig.profile, trig.mode, revision); prepared = true; }
+            if (!prepared) { Prepare(settings, clampedProfile, trig.mode, revision); prepared = true; }
         };
         if (settings.delay == 0)
         {
@@ -687,7 +1036,7 @@ public:
             while (PeekMessageW(&queued, nullptr, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE))
             {
                 DecodedNativeMouseEvent ev{};
-                if (DecodeExtraMouseMessage(queued.message, static_cast<uintptr_t>(queued.wParam), ev) &&
+                if (DecodeNativeMouseMessage(queued.message, static_cast<uintptr_t>(queued.wParam), ev) &&
                     !ev.isDown && ev.mouse == trig.mouse)
                 {
                     sawReleaseMsg = true;
@@ -726,7 +1075,7 @@ public:
         while (PeekMessageW(&drain, nullptr, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE))
         {
             DecodedNativeMouseEvent ev{};
-            if (DecodeExtraMouseMessage(drain.message, static_cast<uintptr_t>(drain.wParam), ev) &&
+            if (DecodeNativeMouseMessage(drain.message, static_cast<uintptr_t>(drain.wParam), ev) &&
                 !ev.isDown && ev.mouse == trig.mouse)
             {
                 sawReleaseMsg = true;
@@ -761,7 +1110,22 @@ public:
         if (!crossed)
         {
             ClearPopup();
-            InputResult("中心取消", "Cancelled at center");
+            // On a short plain RMB click in a non-viewport manager (Objects/Attributes/Materials/etc.),
+            // replay the native right-click so C4D's own context menu still works seamlessly.
+            if (!trig.inViewport && trig.mouse == kMouseRight && IsPlainRightClick(matchedTrigger) &&
+                KeepClickForWindow(settings, trig.windowCategory) && trig.hwnd && IsWindow(trig.hwnd))
+            {
+                g_swallowUpMouse = -1;
+                g_replayRightClickHwnd = trig.hwnd;
+                g_replayRightClickUntil = static_cast<UInt32>(GeGetTimer()) + 250;
+                PostMessageW(trig.hwnd, WM_RBUTTONDOWN, trig.origWParam, trig.clientLParam);
+                PostMessageW(trig.hwnd, WM_RBUTTONUP, trig.origWParam & ~static_cast<WPARAM>(MK_RBUTTON), trig.clientLParam);
+                InputResult("短按：打开原生菜单", "Short click: Native menu");
+            }
+            else
+            {
+                InputResult("中心取消", "Cancelled at center");
+            }
             return;
         }
         const Slot* command = SelectedCommand();
@@ -788,8 +1152,37 @@ LRESULT CALLBACK ViewportMouseGetMsgProc(int code, WPARAM wParam, LPARAM lParam)
     if (code == HC_ACTION && wParam == PM_REMOVE && lParam != 0 && GeIsMainThread())
     {
         MSG* msg = reinterpret_cast<MSG*>(lParam);
+        // Flush any pending docked-panel observation from the previous dispatched click
+        // BEFORE inspecting a new mouse-down event.
+        if (g_pendingPanelSample.active && msg->message != WM_NULL)
+            FlushPendingPanelSample();
+
+        if (msg->message == WM_LBUTTONDOWN && !g_nativeDragActive && !g_nativeTrigger.active)
+        {
+            if (BaseDocument* doc = GetActiveDocument())
+            {
+                POINT pt = msg->pt;
+                GetCursorPos(&pt);
+                SchedulePanelSample(doc, msg->hwnd, pt);
+            }
+        }
+
+        if (g_replayRightClickHwnd && msg->hwnd == g_replayRightClickHwnd &&
+            static_cast<Int32>(static_cast<UInt32>(GeGetTimer()) - g_replayRightClickUntil) < 0)
+        {
+            if (msg->message == WM_RBUTTONDOWN)
+            {
+                if (BaseDocument* doc = GetActiveDocument())
+                {
+                    POINT pt = msg->pt;
+                    GetCursorPos(&pt);
+                    SchedulePanelSample(doc, msg->hwnd, pt);
+                }
+            }
+            return CallNextHookEx(g_mouseHook, code, wParam, lParam);
+        }
         DecodedNativeMouseEvent ev{};
-        if (DecodeExtraMouseMessage(msg->message, static_cast<uintptr_t>(msg->wParam), ev))
+        if (DecodeNativeMouseMessage(msg->message, static_cast<uintptr_t>(msg->wParam), ev))
         {
             if (!ev.isDown)
             {
@@ -806,32 +1199,48 @@ LRESULT CALLBACK ViewportMouseGetMsgProc(int code, WPARAM wParam, LPARAM lParam)
                 BaseDocument* doc = GetActiveDocument();
                 if (doc)
                 {
-                    const Int32 mode = DocumentMode(doc);
-                    const int activeMods = ActiveModifiersWin32();
-                    std::vector<TriggerBinding> triggers;
-                    std::vector<bool> enabled;
-                    triggers.reserve(g_settings->shortcutSets.size());
-                    enabled.reserve(g_settings->shortcutSets.size());
-                    for (const auto& set : g_settings->shortcutSets)
+                    POINT pt = msg->pt;
+                    GetCursorPos(&pt);
+                    BaseDraw* hitBd = nullptr;
+                    const int category = DetectClickWindowCategory(doc, msg->hwnd, pt, hitBd);
+                    Bool intercepted = false;
+                    if (category != 0 && IsWindowCategoryEnabled(g_settings->windowMask & g_settings->addedWindowsMask, category))
                     {
-                        triggers.push_back(set.trigger);
-                        enabled.push_back(set.modes[mode].enabled != 0);
-                    }
-                    const Int32 profile = FindBestTriggerMatch(triggers, enabled, ev.mouse, activeMods, IsVirtualKeyDown);
-                    if (profile >= 0)
-                    {
-                        POINT pt = msg->pt;
-                        GetCursorPos(&pt);
-                        if (BaseDraw* hitBd = FindViewportForNativeClick(doc, msg->hwnd, pt))
+                        // Keep 3D Viewport RMB on SceneHookData::MouseInput so native EditorWindow::MouseDrag works as before.
+                        if (!(category == kWinViewport && ev.mouse == kMouseRight))
                         {
-                            msg->message = WM_NULL;
-                            g_swallowUpMouse = ev.mouse;
-                            g_swallowUpDeadline = static_cast<UInt32>(GeGetTimer()) + 30000;
-                            g_nativeTrigger = {true, ev.mouse, ev.vk, profile, mode,
-                                static_cast<double>(pt.x), static_cast<double>(pt.y), doc, hitBd, msg->hwnd};
-                            SpecialEventAdd(kDispatcherId);
+                            const Int32 mode = DocumentMode(doc);
+                            const int activeMods = ActiveModifiersWin32();
+                            std::vector<TriggerBinding> triggers;
+                            std::vector<bool> enabled;
+                            std::vector<int> windowMasks;
+                            triggers.reserve(g_settings->shortcutSets.size());
+                            enabled.reserve(g_settings->shortcutSets.size());
+                            windowMasks.reserve(g_settings->shortcutSets.size());
+                            for (const auto& set : g_settings->shortcutSets)
+                            {
+                                triggers.push_back(set.trigger);
+                                enabled.push_back(set.modes[mode].enabled != 0);
+                                windowMasks.push_back(set.windowMask);
+                            }
+                            const Int32 profile = FindBestTriggerMatchForWindow(
+                                triggers, enabled, windowMasks, category, ev.mouse, activeMods, IsVirtualKeyDown);
+                            if (profile >= 0)
+                            {
+                                const WPARAM origW = msg->wParam;
+                                const LPARAM origL = msg->lParam;
+                                msg->message = WM_NULL;
+                                g_swallowUpMouse = ev.mouse;
+                                g_swallowUpDeadline = static_cast<UInt32>(GeGetTimer()) + 30000;
+                                g_nativeTrigger = {true, category == kWinViewport, category, ev.mouse, ev.vk, profile, mode,
+                                    static_cast<double>(pt.x), static_cast<double>(pt.y), doc, hitBd, msg->hwnd, origW, origL};
+                                SpecialEventAdd(kDispatcherId);
+                                intercepted = true;
+                            }
                         }
                     }
+                    if (!intercepted && category != kWinViewport)
+                        SchedulePanelSample(doc, msg->hwnd, pt);
                 }
             }
         }
@@ -845,23 +1254,94 @@ inline void EnsureMouseHookInstalled()
         g_mouseHook = SetWindowsHookExW(WH_GETMESSAGE, &ViewportMouseGetMsgProc, nullptr, GetCurrentThreadId());
 }
 
+void OpenUpdateDialogFromAnywhere(bool forceOpen)
+{
+    if (!g_updateManager || !g_settings) return;
+    const UpdateSnapshot snap = g_updateManager->Snapshot();
+    if (snap.state != UpdateState::UpdateAvailable) return;
+    const String verStr(snap.release.version.c_str());
+    if (!forceOpen && verStr == g_settings->skippedUpdateVersion) return;
+
+    if (g_updateDialog && g_updateDialog->IsOpen())
+    {
+        g_updateDialog->Open(DLG_TYPE::ASYNC, 0, -1, -1, 520, 360);
+        return;
+    }
+    const Int32 lang = g_settings->language;
+    g_updateDialog.reset(new UpdateDialog(
+        snap.release,
+        lang,
+        [](const String& skippedVer)
+        {
+            if (g_settings)
+            {
+                g_settings->skippedUpdateVersion = skippedVer;
+                SaveSettings(*g_settings);
+                ++g_updateUiRevision;
+            }
+        },
+        nullptr));
+    g_updateDialog->Open(DLG_TYPE::ASYNC, 0, -1, -1, 520, 360);
+}
+
+void TriggerUpdateCheck(bool manual)
+{
+    if (!g_updateManager) return;
+    g_updateManager->StartCheck(kPluginVersion, manual, []() { SpecialEventAdd(kDispatcherId); });
+    ++g_updateUiRevision;
+}
+
 class Dispatcher : public MessageData
 {
 public:
-    Int32 GetTimer() override { return g_previewActive ? 50 : 0; }
+    Int32 GetTimer() override
+    {
+        if (g_previewActive) return 50;
+        if (g_startupUpdateScheduled) return 1000;
+        return 0;
+    }
     Bool CoreMessage(Int32 id, const BaseContainer&) override
     {
-        if (id == MSG_TIMER && g_previewActive)
+        if (id == MSG_TIMER)
         {
-            BaseContainer keyboard;
-            const Bool escape = GetInputState(BFM_INPUT_KEYBOARD, KEY_ESC, keyboard) && keyboard.GetInt32(BFM_INPUT_VALUE) != 0;
-            if (escape || !HostInForeground() || GetActiveDocument() != g_previewDocument ||
-                static_cast<Int32>(static_cast<UInt32>(GeGetTimer()) - g_previewEnd) >= 0)
+            if (g_previewActive)
             {
-                StopPreview();
+                BaseContainer keyboard;
+                const Bool escape = GetInputState(BFM_INPUT_KEYBOARD, KEY_ESC, keyboard) && keyboard.GetInt32(BFM_INPUT_VALUE) != 0;
+                if (escape || !HostInForeground() || GetActiveDocument() != g_previewDocument ||
+                    static_cast<Int32>(static_cast<UInt32>(GeGetTimer()) - g_previewEnd) >= 0)
+                {
+                    StopPreview();
+                }
+            }
+            if (g_startupUpdateScheduled && static_cast<Int32>(static_cast<UInt32>(GeGetTimer()) - g_startupUpdateAt) >= 0)
+            {
+                g_startupUpdateScheduled = false;
+                if (g_settings && g_settings->autoCheckUpdate)
+                {
+                    const int64_t now = CurrentUnixEpochSeconds();
+                    if (now - g_settings->lastUpdateCheckEpoch >= kAutoUpdateIntervalSeconds)
+                        TriggerUpdateCheck(false);
+                }
             }
         }
         if (id != kDispatcherId) return true;
+        FlushPendingPanelSample();
+        if (g_updateManager)
+        {
+            UpdateSnapshot snap;
+            if (g_updateManager->ConsumeNotification(snap))
+            {
+                if ((snap.state == UpdateState::UpdateAvailable || snap.state == UpdateState::UpToDate) && g_settings)
+                {
+                    g_settings->lastUpdateCheckEpoch = CurrentUnixEpochSeconds();
+                    SaveSettings(*g_settings);
+                }
+                ++g_updateUiRevision;
+                if (snap.state == UpdateState::UpdateAvailable)
+                    OpenUpdateDialogFromAnywhere(snap.manual);
+            }
+        }
         if (g_nativeTrigger.active && g_session && !g_nativeDragActive)
         {
             const PendingNativeTrigger trig = g_nativeTrigger;
@@ -929,18 +1409,23 @@ Bool Register()
     g_settings = NewObjClear(Settings);
     g_inputStatus = NewObjClear(InputStatus);
     g_buttonClipboard = NewObjClear(ButtonFunctionClipboard<Slot>);
+    g_panelTracker = NewObjClear(PanelRegionTracker);
     g_session = NewObjClear(MenuSession);
-    if (!g_factoryDefaults || !g_settings || !g_inputStatus || !g_buttonClipboard || !g_session) return false;
+    g_updateManager = NewObjClear(UpdateManager);
+    if (!g_factoryDefaults || !g_settings || !g_inputStatus || !g_buttonClipboard || !g_panelTracker || !g_session || !g_updateManager) return false;
     ReadConfiguration(BuiltInConfiguration(), *g_factoryDefaults);
     DetectHostLanguage();
     Defaults(*g_settings);
     LoadSavedConfiguration(*g_settings);
+    LoadPanelRegionMap();
     ++g_settingsRevision;
     if (!RegisterMessagePlugin(kDispatcherId, "Marking Menu Dispatcher"_s, 0, NewObjClear(Dispatcher))) return false;
     if (!RegisterSceneHookPlugin(kSceneHookId, "C4D Marking Menu"_s, 0, MarkingSceneHook::Alloc, kInteractionPriority, 0)) return false;
     if (!RegisterCommandPlugin(kSettingsId, Text("右键滑动菜单 · 设置", "Marking Menu · Settings", g_settings->language), 0, nullptr,
         Text("配置右键快捷菜单", "Configure viewport marking menus", g_settings->language), NewObjClear(SettingsCommand))) return false;
     EnsureMouseHookInstalled();
+    g_startupUpdateScheduled = true;
+    g_startupUpdateAt = static_cast<UInt32>(GeGetTimer()) + 4000;
     GePrint(String("[C4D Marking Menu] v") + String(kPluginVersion) + String(" (") + String(kPluginLicense) +
         String(") loaded — Plugin IDs ") + String::IntToString(kSettingsId) + String("/") +
         String::IntToString(kSceneHookId) + String("/") + String::IntToString(kDispatcherId) +
@@ -952,6 +1437,16 @@ Bool Register()
 Bool MARKING_CINEMA_SCOPE PluginStart() { return marking::Register(); }
 void MARKING_CINEMA_SCOPE PluginEnd()
 {
+    if (marking::g_updateManager)
+    {
+        marking::g_updateManager->Shutdown();
+        DeleteObj(marking::g_updateManager);
+    }
+    if (marking::g_updateDialog)
+    {
+        if (marking::g_updateDialog->IsOpen()) marking::g_updateDialog->Close();
+        marking::g_updateDialog.reset();
+    }
     if (marking::g_mouseHook)
     {
         UnhookWindowsHookEx(marking::g_mouseHook);
@@ -960,9 +1455,13 @@ void MARKING_CINEMA_SCOPE PluginEnd()
     marking::g_nativeTrigger = marking::PendingNativeTrigger();
     marking::g_nativeDragActive = false;
     marking::g_swallowUpMouse = -1;
+    marking::g_replayRightClickHwnd = nullptr;
     marking::g_viewportHwnds.clear();
     marking::StopPreview();
     marking::g_pending = marking::PendingCommand();
+    marking::SavePanelRegionMap(true);
+    marking::g_pendingPanelSample = marking::PendingPanelSample();
+    DeleteObj(marking::g_panelTracker);
     DeleteObj(marking::g_session);
     DeleteObj(marking::g_settings);
     DeleteObj(marking::g_factoryDefaults);

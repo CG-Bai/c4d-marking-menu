@@ -14,13 +14,18 @@
 #include "name_fields.h"
 #include "modern_ui.h"
 #include "live_preview_area.h"
+#include "update_checker.h"
+#if defined(_WIN32)
+#include <shellapi.h>
+#pragma comment(lib, "shell32.lib")
+#endif
 
 namespace marking
 {
 enum Gadget
 {
     UI_FRAME = 10, UI_TOP_BAR, UI_CONTENT_AREA, UI_BOTTOM_BAR,
-    UI_MENU_SPLIT, UI_LEFT_PANEL, UI_SIDEBAR,
+    UI_MENU_SPLIT, UI_WIN_PANEL, UI_WIN_SIDEBAR, UI_LEFT_PANEL, UI_SIDEBAR,
     UI_PREVIEW_PANEL, UI_PREVIEW_HEADER, UI_PREVIEW_SCROLL, UI_PREVIEW_AREA, UI_PREVIEW_TIP,
     UI_RIGHT_PANEL, UI_MENU_RIGHT, UI_TOOLBAR, UI_PAGE, UI_ROWS, UI_HEADER_ROW, UI_DROP_ADD_ROW, UI_DROP_ADD_TEXT,
     UI_GEN_SCROLL, UI_GEN_CONTAINER, UI_GEN_TOP_AREA, UI_GEN_PARAMS_WRAP, UI_GEN_PARAMS_GRID,
@@ -45,7 +50,7 @@ class SettingsDialog : public AsyncDialog
     std::vector<ModeRow> _rows;
     std::vector<SlotNameFields> _names;
     Int32 _profile = 0, _previewMode = kObjectMode, _hover = -1, _dropRow = -2, _selectedRow = -1;
-    Int32 _activeTab = kTabMenu;
+    Int32 _activeTab = kTabMenu, _activeWindow = kWinViewport;
     Bool _pickerOpen = false, _ready = false, _lastPreviewActive = false;
     Bool _previewDragActive = false, _previewDragError = false;
     Bool _splitWeightsInit = false;
@@ -54,6 +59,7 @@ class SettingsDialog : public AsyncDialog
     String _statusText, _previewDragTip;
 
     ui::TopNavBarArea _topBar;
+    ui::WindowSidebarArea _windowSidebar;
     ui::ShortcutSidebarArea _sidebar;
     ui::PreviewHeaderArea _previewHeader;
     ui::LivePreviewArea _previewArea;
@@ -63,15 +69,36 @@ class SettingsDialog : public AsyncDialog
     ui::GeneralBottomArea _generalBottom;
     ui::PresetLibraryArea _presetsArea;
     ui::BottomStatusBarArea _bottomBar;
+    uint64_t _lastUpdateUiRevision = 0;
 
     String T(const Char* zh, const Char* en) const { return Text(zh, en, _draft.language); }
     String MixedText() const { return T("— 多个值 —", "— Multiple Values —"); }
     Int32 RowCount() const { return static_cast<Int32>(_rows.size()); }
     Int32 SetCount() const { return static_cast<Int32>(_draft.shortcutSets.size()); }
+    Bool HasActiveSet() const
+    {
+        return _profile >= 0 && _profile < SetCount() &&
+            SingleWindowBit(_draft.shortcutSets[_profile].windowMask) == _activeWindow;
+    }
     void ClampProfile()
     {
         EnsureShortcutSets(_draft);
-        _profile = ClampValue(_profile, 0, Max(0, SetCount() - 1));
+        if ((_draft.addedWindowsMask & _activeWindow) == 0)
+        {
+            _activeWindow = kWinViewport;
+            for (Int32 i = 0; i < kTriggerWindowCount; ++i)
+                if (_draft.addedWindowsMask & kTriggerWindowDefs[i].bit) { _activeWindow = kTriggerWindowDefs[i].bit; break; }
+        }
+        if (HasActiveSet()) return;
+        _profile = -1;
+        for (Int32 i = 0; i < SetCount(); ++i)
+        {
+            if (SingleWindowBit(_draft.shortcutSets[i].windowMask) == _activeWindow)
+            {
+                _profile = i;
+                return;
+            }
+        }
     }
     const Vector& RowBaseColor(Int32 i) const { return (i & 1) ? ui::kRowAlt : ui::kRowNormal; }
 
@@ -239,15 +266,54 @@ class SettingsDialog : public AsyncDialog
     void EditingStatus()
     {
         ClampProfile();
+        const String winName = WindowScopeText(_activeWindow, _draft.language);
+        if (!HasActiveSet())
+        {
+            Status(winName + T(" · 暂无快捷键组合，请在左侧点「+ 新增」创建。", " · No shortcut sets. Click '+ Add' on the left to create one."));
+            return;
+        }
         Status((_editing.selected ? T("正在编辑：", "Editing: ") + SelectedNames() :
             T("未勾选编辑模式（只读预览）：", "No edit modes selected (Preview only): ") + ModeName(_previewMode, _draft.language)) +
-            String("  ·  ") + ProfileName(_draft, _profile, _draft.language));
+            String("  ·  ") + winName + String(" · ") + ShortcutSetName(_draft.shortcutSets[_profile], _draft.language));
+    }
+
+    String CurrentUpdateVersionString() const
+    {
+        if (!g_updateManager) return String();
+        const UpdateSnapshot snap = g_updateManager->Snapshot();
+        if (snap.state == UpdateState::UpdateAvailable && !snap.release.version.empty())
+            return String(snap.release.version.c_str());
+        return String();
+    }
+
+    String CurrentUpdateStatusText(Bool& outChecking, Bool& outAvailable) const
+    {
+        outChecking = false;
+        outAvailable = false;
+        if (!g_updateManager) return String();
+        const UpdateSnapshot snap = g_updateManager->Snapshot();
+        switch (snap.state)
+        {
+            case UpdateState::Checking:
+                outChecking = true;
+                return T("正在连接 GitHub 检查最新版本…", "Checking GitHub Releases for updates…");
+            case UpdateState::UpdateAvailable:
+                outAvailable = true;
+                return T("发现新版本 v", "New version available: v") + String(snap.release.version.c_str()) +
+                    T("（当前 v", " (current v") + String(kPluginVersion) + String(")");
+            case UpdateState::UpToDate:
+                return T("当前已是最新版本 (v", "You are up to date (v") + String(kPluginVersion) + String(")");
+            case UpdateState::Failed:
+                return T("检查失败（请确认网络连接后重试）", "Update check failed (check network connection)");
+            default:
+                return String();
+        }
     }
 
     void RefreshBottomBar()
     {
         const Bool dirty = _snapshot.initialized && _snapshot.Changed(_draft, _editing);
-        _bottomBar.Sync(_statusText, _draft.language, dirty);
+        _bottomBar.Sync(_statusText, _draft.language, dirty, CurrentUpdateVersionString());
         if (_ready) _bottomBar.Redraw();
     }
 
@@ -266,8 +332,8 @@ class SettingsDialog : public AsyncDialog
         ClampProfile();
         if (_editing.selected && !_editing.Selected(_previewMode)) _previewMode = _editing.FirstMode();
         _previewHeader.Sync(_previewMode, _draft.language, g_previewActive);
-        const Bool heightChanged = _previewArea.Sync(_draft, _editing, _profile, _previewMode,
-            _editing.CanAdd(_profile, kMaxExtraButtons));
+        const Bool canAddLower = HasActiveSet() && _editing.CanAdd(_profile, kMaxExtraButtons);
+        const Bool heightChanged = _previewArea.Sync(_draft, _editing, HasActiveSet() ? _profile : -1, _previewMode, canAddLower);
         RefreshPreviewTip();
         if (_ready)
         {
@@ -282,21 +348,27 @@ class SettingsDialog : public AsyncDialog
         ClampProfile();
         if (_editing.selected && !_editing.Selected(_previewMode)) _previewMode = _editing.FirstMode();
         const Int32 totalPresets = static_cast<Int32>(_draft.primaryLibrary.size() + _draft.submenuLibrary.size());
-        _topBar.Sync(_activeTab, _draft.language, _draft.enabled, _draft.keepClick, totalPresets);
-        _sidebar.Sync(_draft, _editing, _profile, _previewMode);
+        _topBar.Sync(_activeTab, _draft.language, _draft.enabled, totalPresets);
+        _windowSidebar.Sync(_draft, _activeWindow);
+        _sidebar.Sync(_draft, _editing, _activeWindow, HasActiveSet() ? _profile : -1, _previewMode);
         RefreshPreview();
-        if (_ready) { _topBar.Redraw(); _sidebar.Redraw(); }
+        if (_ready) { _topBar.Redraw(); _windowSidebar.Redraw(); _sidebar.Redraw(); }
 
         if (_activeTab == kTabMenu)
         {
+            const Bool hasSet = HasActiveSet();
             _toolbar.Sync(_editing.selected, _previewMode, _draft.language,
-                static_cast<Int32>(_draft.primaryLibrary.size()), _editing.MissingRadialMask(_profile) != 0,
-                _editing.CanAdd(_profile, kMaxExtraButtons), g_previewActive);
+                static_cast<Int32>(_draft.primaryLibrary.size()),
+                hasSet && _editing.MissingRadialMask(_profile) != 0,
+                hasSet && _editing.CanAdd(_profile, kMaxExtraButtons), g_previewActive,
+                hasSet ? _editing.LowerColumns(_profile, _previewMode) : 1);
             if (_ready) _toolbar.Redraw();
         }
         else if (_activeTab == kTabGeneral)
         {
-            _generalTop.Sync(_draft);
+            Bool checking = false, available = false;
+            const String updStatus = CurrentUpdateStatusText(checking, available);
+            _generalTop.Sync(_draft, updStatus, checking, available);
             _generalBottom.Sync(_draft.language);
             if (_ready) { _generalTop.Redraw(); _generalBottom.Redraw(); }
         }
@@ -314,7 +386,7 @@ class SettingsDialog : public AsyncDialog
 
     void ReadNames(Int32 i)
     {
-        if (_activeTab != kTabMenu || i >= static_cast<Int32>(_names.size())) return;
+        if (_activeTab != kTabMenu || !HasActiveSet() || i < 0 || i >= static_cast<Int32>(_names.size())) return;
         String zh, en; if (!GetString(UI_LABEL + i, zh) || !GetString(UI_LABEL_EN + i, en)) return;
         const Bool changeZh = zh != _names[i].zh, changeEn = en != _names[i].en;
         if (changeZh || changeEn)
@@ -366,7 +438,13 @@ class SettingsDialog : public AsyncDialog
 
     Bool CommitDraft()
     {
-        ReadRows(); Settings applied; if (!AppliedDraft(applied)) return false;
+        ReadRows();
+        if (g_settings)
+        {
+            _draft.lastUpdateCheckEpoch = g_settings->lastUpdateCheckEpoch;
+            _draft.skippedUpdateVersion = g_settings->skippedUpdateVersion;
+        }
+        Settings applied; if (!AppliedDraft(applied)) return false;
         if (!SaveSettings(applied))
         {
             Status(T("保存失败，请检查 C4D 偏好设置。", "Save failed. Check Cinema 4D preferences."));
@@ -404,6 +482,7 @@ class SettingsDialog : public AsyncDialog
     {
         if (_activeTab != kTabMenu) return;
         ClampProfile();
+        if (!HasActiveSet()) { _names.clear(); return; }
         _names.resize(RowCount());
         for (Int32 i = 0; i < RowCount(); ++i) FillRow(i);
     }
@@ -433,6 +512,16 @@ class SettingsDialog : public AsyncDialog
     void BuildRows()
     {
         ClampProfile();
+        if (!HasActiveSet())
+        {
+            _rows.clear();
+            BeginHoverRow(*this, UI_DROP_ADD_ROW, 1, ui::kSurface);
+            AddStaticText(UI_DROP_ADD_TEXT, BFH_SCALEFIT | BFV_CENTER, 0, 0,
+                T("当前窗口暂无快捷键组合，请先在左侧「快捷键组合」栏点击「+ 新增」创建",
+                  "No shortcut sets for this window. Click '+ Add' in Shortcut Sets on the left."), 0);
+            GroupEnd();
+            return;
+        }
         const Int32 targets = _editing.selected;
         if (!targets) _editing.selected = 1 << _previewMode;
         _rows = _editing.Rows(_profile); _editing.selected = targets;
@@ -519,8 +608,10 @@ class SettingsDialog : public AsyncDialog
             GroupBorderSpace(0, 0, 0, 16); GroupSpace(0, 0);
             SetDefaultColor(UI_GEN_CONTAINER, COLOR_BG, ui::kCanvas);
 
-            _generalTop.Sync(_draft);
-            AddUserArea(UI_GEN_TOP_AREA, BFH_SCALEFIT | BFV_TOP, 0, SizePix(232));
+            Bool checking = false, available = false;
+            const String updStatus = CurrentUpdateStatusText(checking, available);
+            _generalTop.Sync(_draft, updStatus, checking, available);
+            AddUserArea(UI_GEN_TOP_AREA, BFH_SCALEFIT | BFV_TOP, 0, SizePix(240));
             AttachUserArea(_generalTop, UI_GEN_TOP_AREA);
 
             // Responsive 2x2 manual number input cards inside the right column
@@ -607,28 +698,141 @@ class SettingsDialog : public AsyncDialog
         EditingStatus();
     }
 
-    std::vector<TriggerBinding> OtherTriggers(Int32 excludeIndex) const
+    std::vector<TriggerBinding> OtherTriggersInWindow(Int32 windowBit, Int32 excludeIndex) const
     {
+        const Int32 targetWin = SingleWindowBit(windowBit);
         std::vector<TriggerBinding> list;
         for (Int32 i = 0; i < SetCount(); ++i)
-            if (i != excludeIndex) list.push_back(NormalizeTrigger(_draft.shortcutSets[i].trigger));
+            if (i != excludeIndex && SingleWindowBit(_draft.shortcutSets[i].windowMask) == targetWin)
+                list.push_back(NormalizeTrigger(_draft.shortcutSets[i].trigger));
         return list;
+    }
+
+    void AppendBlankSetForWindow(Int32 windowBit, const TriggerBinding& trig, const String& nameZh = String(), const String& nameEn = String(), const Vector* accent = nullptr)
+    {
+        const Int32 newIndex = _editing.AddBank();
+        for (Int32 m = 0; m < kModeCount; ++m)
+        {
+            Profile& p = _editing.MenuAt(newIndex, m);
+            p = Profile();
+            p.enabled = true;
+            p.radialMask = 0;
+            p.lowerColumns = 1;
+            p.extras.clear();
+        }
+        ShortcutSet created = MakeBlankWindowShortcutSet(windowBit, _editing.SetUidAt(newIndex), SetCount(), trig);
+        created.nameZh = nameZh;
+        created.nameEn = nameEn;
+        if (accent) created.accent = UiColor(*accent);
+        _draft.shortcutSets.push_back(std::move(created));
+    }
+
+    void OpenAddWindowPopup()
+    {
+        BaseContainer menu;
+        Int32 available = 0;
+        for (Int32 i = 0; i < kTriggerWindowCount; ++i)
+        {
+            const Int32 bit = kTriggerWindowDefs[i].bit;
+            if (_draft.addedWindowsMask & bit) continue;
+            menu.SetString(FIRST_POPUP_ID + i, T(kTriggerWindowDefs[i].zh, kTriggerWindowDefs[i].en));
+            ++available;
+        }
+        if (available == 0)
+        {
+            Status(T("全部 16 个 Cinema 4D 窗口均已添加。", "All 16 Cinema 4D windows have already been added."));
+            return;
+        }
+        _pickerOpen = true;
+        const Int32 chosen = ShowPopupMenu(Get(), MOUSEPOS, MOUSEPOS, menu, POPUP_RIGHT);
+        _pickerOpen = false;
+        if (chosen < FIRST_POPUP_ID || chosen >= FIRST_POPUP_ID + kTriggerWindowCount) return;
+
+        ReadRows();
+        const Int32 bit = kTriggerWindowDefs[chosen - FIRST_POPUP_ID].bit;
+        _draft.addedWindowsMask |= bit;
+        _draft.windowMask |= bit;
+        _activeWindow = bit;
+        if (SetCount() < kMaxShortcutSets)
+        {
+            AppendBlankSetForWindow(bit, DefaultTriggerForIndex(0));
+            _profile = SetCount() - 1;
+        }
+        else
+        {
+            _profile = -1;
+        }
+        _selectedPreviewTarget = PreviewTarget{};
+        _previewArea.SetSelectedTarget(_selectedPreviewTarget);
+        _selectedRow = -1;
+        RebuildRows();
+        Status(T("已添加窗口「", "Added window \"") + WindowScopeText(bit, _draft.language) +
+            T("」并创建独立右键菜单，点击“保存并应用”生效。", "\" with its own independent RMB set. Click Save & Apply to persist."));
+    }
+
+    void DeleteWindowByBit(Int32 targetBit)
+    {
+        const Int32 removedBit = SingleWindowBit(targetBit);
+        if ((_draft.addedWindowsMask & removedBit) == 0 || CountWindowMaskBits(_draft.addedWindowsMask) <= 1 || !ChildrenFinished()) return;
+        ReadRows(); ClampProfile();
+        Int32 countInWin = 0, otherCount = 0;
+        for (const auto& set : _draft.shortcutSets)
+        {
+            if (SingleWindowBit(set.windowMask) == removedBit) ++countInWin;
+            else ++otherCount;
+        }
+        const String winName = WindowScopeText(removedBit, _draft.language);
+        const String msg = T("确定删除窗口「", "Remove window \"") + winName +
+            T("」及其下的 ", "\" and its ") + String::IntToString(countInWin) +
+            T(" 组快捷键配置吗？", " shortcut set(s)?");
+        if (!QuestionDialog(msg)) return;
+
+        const Int32 nextAddedMask = (_draft.addedWindowsMask & ~removedBit) & kWinAll;
+        if (otherCount == 0)
+        {
+            Int32 fallbackBit = kWinViewport;
+            for (Int32 i = 0; i < kTriggerWindowCount; ++i)
+                if (nextAddedMask & kTriggerWindowDefs[i].bit) { fallbackBit = kTriggerWindowDefs[i].bit; break; }
+            AppendBlankSetForWindow(fallbackBit, DefaultTriggerForIndex(0));
+        }
+        for (Int32 i = SetCount() - 1; i >= 0; --i)
+        {
+            if (SingleWindowBit(_draft.shortcutSets[i].windowMask) == removedBit)
+            {
+                _draft.shortcutSets.erase(_draft.shortcutSets.begin() + i);
+                _editing.RemoveBank(i);
+            }
+        }
+        _draft.addedWindowsMask = nextAddedMask;
+        _draft.windowMask &= nextAddedMask;
+        if (_activeWindow == removedBit) _profile = -1;
+        else _profile = -1;
+        ClampProfile();
+        _selectedPreviewTarget = PreviewTarget{};
+        _previewArea.SetSelectedTarget(_selectedPreviewTarget);
+        _selectedRow = -1;
+        RebuildRows();
+        Status(T("已删除窗口「", "Removed window \"") + winName + T("」，点击“保存并应用”生效。", "\". Click Save & Apply to persist."));
     }
 
     void OpenEditTriggerDialog()
     {
         ReadRows(); ClampProfile();
+        if (!HasActiveSet()) return;
         const Int32 targetUid = _draft.shortcutSets[_profile].uid;
         const ShortcutSet source = _draft.shortcutSets[_profile];
-        OpenChild(std::unique_ptr<TriggerDialog>(new TriggerDialog(source, OtherTriggers(_profile), _draft.language, false)),
+        const Int32 winBit = SingleWindowBit(source.windowMask);
+        OpenChild(std::unique_ptr<TriggerDialog>(new TriggerDialog(source, OtherTriggersInWindow(winBit, _profile), _draft.language, false)),
             620, 590, [this, targetUid](TriggerDialog& dialog)
         {
             const Int32 idx = _editing.IndexBySetUid(targetUid);
             if (idx < 0 || idx >= SetCount()) return EditorConflict(_draft.language);
-            const auto others = OtherTriggers(idx);
+            const Int32 winBit = SingleWindowBit(_draft.shortcutSets[idx].windowMask);
+            const auto others = OtherTriggersInWindow(winBit, idx);
             if (std::find(others.begin(), others.end(), dialog.Trigger()) != others.end())
             {
-                MessageDialog(T("另一组快捷键已使用相同的触发方式。", "Another shortcut set already uses this trigger."));
+                MessageDialog(T("当前窗口已有另一组快捷键使用了相同触发方式。",
+                    "Another shortcut set in this window already uses this trigger."));
                 return false;
             }
             auto& set = _draft.shortcutSets[idx];
@@ -642,45 +846,57 @@ class SettingsDialog : public AsyncDialog
 
     void OpenAddShortcutDialog()
     {
-        if (SetCount() >= kMaxShortcutSets) { Status(T("最多支持 16 组快捷键。", "Up to 16 shortcut sets are supported.")); return; }
-        ReadRows();
+        if (SetCount() >= kMaxShortcutSets) { Status(T("最多支持 64 组快捷键。", "Up to 64 shortcut sets are supported.")); return; }
+        ReadRows(); ClampProfile();
+        const Int32 winBit = _activeWindow;
+        const auto others = OtherTriggersInWindow(winBit, -1);
         ShortcutSet fresh;
-        fresh.trigger = SuggestNextTrigger(OtherTriggers(-1));
+        fresh.windowMask = winBit;
+        fresh.trigger = SuggestNextTrigger(others, true);
         fresh.accent = DefaultSetAccent(SetCount());
-        OpenChild(std::unique_ptr<TriggerDialog>(new TriggerDialog(fresh, OtherTriggers(-1), _draft.language, true)),
-            620, 590, [this](TriggerDialog& dialog)
+        OpenChild(std::unique_ptr<TriggerDialog>(new TriggerDialog(fresh, others, _draft.language, true)),
+            620, 590, [this, winBit](TriggerDialog& dialog)
         {
             if (SetCount() >= kMaxShortcutSets) return false;
-            const auto existing = OtherTriggers(-1);
+            const auto existing = OtherTriggersInWindow(winBit, -1);
             if (std::find(existing.begin(), existing.end(), dialog.Trigger()) != existing.end())
             {
-                MessageDialog(T("已有快捷键组使用了相同的触发方式。", "An existing shortcut set already uses this trigger."));
+                MessageDialog(T("当前窗口已有快捷键组使用了相同触发方式。",
+                    "An existing shortcut set in this window already uses this trigger."));
                 return false;
             }
-            const Int32 newIndex = _editing.AddBank();
-            ShortcutSet created;
-            created.uid = _editing.SetUidAt(newIndex);
-            created.nameZh = dialog.NameZh(); created.nameEn = dialog.NameEn();
-            created.trigger = dialog.Trigger(); created.accent = dialog.Accent();
-            _draft.shortcutSets.push_back(std::move(created));
+            const Vector accent = dialog.Accent();
+            AppendBlankSetForWindow(winBit, dialog.Trigger(), dialog.NameZh(), dialog.NameEn(), &accent);
+            _draft.addedWindowsMask |= winBit;
+            _activeWindow = winBit;
             _profile = SetCount() - 1;
+            _selectedPreviewTarget = PreviewTarget{};
+            _previewArea.SetSelectedTarget(_selectedPreviewTarget);
+            _selectedRow = -1;
             RebuildRows();
-            Status(T("已新增快捷键组合，可配置按钮或载入一级预设，再点“保存并应用”。",
-                "New shortcut set added. Configure buttons or load a primary preset, then Save & Apply."));
+            Status(T("已为「", "Added shortcut set for \"") + WindowScopeText(winBit, _draft.language) +
+                T("」新增快捷键组合，可拖入命令或添加按钮，再点“保存并应用”。", "\". Drag commands or add buttons, then Save & Apply."));
             return true;
         });
     }
 
-    void DeleteCurrentShortcutSet()
+    void DeleteShortcutSetByIndex(Int32 targetIndex)
     {
-        if (SetCount() <= 1 || !ChildrenFinished()) return;
         ReadRows(); ClampProfile();
-        const String msg = T("确定删除快捷键组合「", "Delete shortcut set \"") + ProfileName(_draft, _profile, _draft.language) +
+        if (targetIndex < 0 || targetIndex >= SetCount() || SetCount() <= 1 || !ChildrenFinished()) return;
+        const Int32 winBit = SingleWindowBit(_draft.shortcutSets[targetIndex].windowMask);
+        const String msg = T("确定删除「", "Delete \"") + WindowScopeText(winBit, _draft.language) +
+            String(" · ") + ShortcutSetName(_draft.shortcutSets[targetIndex], _draft.language) +
             T("」及其全部模式的菜单配置吗？", "\" and all of its mode menus?");
         if (!QuestionDialog(msg)) return;
-        _draft.shortcutSets.erase(_draft.shortcutSets.begin() + _profile);
-        _editing.RemoveBank(_profile);
+        _draft.shortcutSets.erase(_draft.shortcutSets.begin() + targetIndex);
+        _editing.RemoveBank(targetIndex);
+        if (_profile == targetIndex) _profile = -1;
+        else if (_profile > targetIndex) --_profile;
         ClampProfile();
+        _selectedPreviewTarget = PreviewTarget{};
+        _previewArea.SetSelectedTarget(_selectedPreviewTarget);
+        _selectedRow = -1;
         RebuildRows();
         Status(T("已删除该快捷键组合，点击“保存并应用”生效。", "Shortcut set deleted. Click Save & Apply to persist."));
     }
@@ -688,10 +904,12 @@ class SettingsDialog : public AsyncDialog
     void OpenSavePrimaryPresetDialog()
     {
         ReadRows(); ClampProfile();
+        if (!HasActiveSet()) return;
         const Int32 sourceMode = _previewMode;
         const Profile snapshot = _editing.MenuAt(_profile, sourceMode);
         const String summary = T("将保存「", "Saving menu from \"") + ModeName(sourceMode, _draft.language) +
-            String(" · ") + ProfileName(_draft, _profile, _draft.language) +
+            String(" · ") + WindowScopeText(_activeWindow, _draft.language) + String(" · ") +
+            ShortcutSetName(_draft.shortcutSets[_profile], _draft.language) +
             T("」的 ", "\" (") + String::IntToString(CountRadialMask(snapshot.radialMask)) +
             T(" 个方向按钮 + ", " radial + ") +
             String::IntToString(static_cast<Int32>(snapshot.extras.size())) +
@@ -720,6 +938,11 @@ class SettingsDialog : public AsyncDialog
             return;
         }
         ReadRows(); ClampProfile();
+        if (!HasActiveSet())
+        {
+            Status(T("当前窗口暂无快捷键组合，请先点击“+ 新增”。", "No shortcut sets in this window. Click '+ Add' first."));
+            return;
+        }
         const auto& preset = _draft.primaryLibrary[index];
         _editing.ApplyPrimaryPreset(_profile, preset, kMaxExtraButtons);
         RebuildRows();
@@ -730,7 +953,7 @@ class SettingsDialog : public AsyncDialog
 
     void OpenLoadPrimaryPopup()
     {
-        if (_draft.primaryLibrary.empty() || !_editing.selected) return;
+        if (!HasActiveSet() || _draft.primaryLibrary.empty() || !_editing.selected) return;
         BaseContainer menu;
         for (Int32 i = 0; i < static_cast<Int32>(_draft.primaryLibrary.size()); ++i)
         {
@@ -749,6 +972,7 @@ class SettingsDialog : public AsyncDialog
     void OpenAddRadialPopup()
     {
         ClampProfile();
+        if (!HasActiveSet()) return;
         const Int32 missing = _editing.MissingRadialMask(_profile);
         if (!missing || !_editing.selected) return;
         BaseContainer menu;
@@ -817,8 +1041,8 @@ class SettingsDialog : public AsyncDialog
         {
             Settings imported;
             if (!ImportConfiguration(path, imported)) { Status(T("导入失败：文件无效或版本不兼容。原草稿保留。", "Import failed. Invalid or unsupported file. Current draft retained.")); return; }
-            StopPreview(); _draft = imported; EnsureShortcutSets(_draft); _editing.Load(_draft); _profile = 0;
-            _splitWeights = SharedColumns({_draft.splitWeight[0], _draft.splitWeight[1], _draft.splitWeight[2]});
+            StopPreview(); _draft = imported; EnsureShortcutSets(_draft); _editing.Load(_draft); _activeWindow = kWinViewport; _profile = -1; ClampProfile();
+            _splitWeights = SharedColumns({_draft.splitWeight[0], _draft.splitWeight[1], _draft.splitWeight[2], _draft.splitWeight[3]});
             _splitWeightsInit = true;
             GroupWeightsLoad(UI_MENU_SPLIT, _splitWeights);
             DialogLanguage(_draft.language); SetTitle(PluginVersionTitle(_draft.language));
@@ -830,13 +1054,24 @@ class SettingsDialog : public AsyncDialog
     void ResetCurrentMenu()
     {
         if (!ChildrenFinished() || !_editing.selected) return;
-        ReadRows(); ClampProfile(); Settings defaults; Defaults(defaults);
+        ReadRows(); ClampProfile();
+        if (!HasActiveSet()) return;
+        Settings defaults; Defaults(defaults);
+        Int32 localIdx = 0;
+        for (Int32 i = 0; i < _profile; ++i)
+            if (SingleWindowBit(_draft.shortcutSets[i].windowMask) == _activeWindow) ++localIdx;
         for (Int32 m = 0; m < kModeCount; ++m) if (_editing.Selected(m))
         {
-            if (_profile < static_cast<Int32>(defaults.shortcutSets.size()))
-                _editing.MenuAt(_profile, m) = ModeMenu(defaults, m, _profile);
+            if (_activeWindow == kWinViewport && localIdx < static_cast<Int32>(defaults.shortcutSets.size()))
+                _editing.MenuAt(_profile, m) = ModeMenu(defaults, m, localIdx);
             else
-                _editing.MenuAt(_profile, m) = Profile();
+            {
+                Profile blank;
+                blank.enabled = true;
+                blank.radialMask = 0;
+                blank.lowerColumns = 1;
+                _editing.MenuAt(_profile, m) = std::move(blank);
+            }
         }
         RebuildRows();
         Status(T("所选模式的当前菜单已恢复默认，点击“保存并应用”生效。", "This shortcut set was reset in the selected modes. Click Save & Apply."));
@@ -849,15 +1084,34 @@ class SettingsDialog : public AsyncDialog
             [this, initial](ButtonStyleDialog& dialog) { ApplyStyleChanges(initial, dialog.Value(), _draft.style); RefreshChrome(); return true; });
     }
 
-    void OpenHelpDialog()
+    void ResetGeneralParameters()
     {
-        MessageDialog(T("1. 三栏实时编辑：左侧为「快捷键组合」，中间始终显示「实时预览」，右侧为「编辑快捷键」，所有改动实时联动。\n2. 拖放添加与修改：按 Shift+F12 打开命令管理器，直接将任意命令拖到中间预览窗口的按钮/空位或右侧编辑栏的任意行/底部区域，即可快速修改或新增按钮。\n3. 快捷键组合（1–16 组）：可切换、一键启停、新增或修改触发方式（支持 X+右键、鼠标侧键 X1/X2 等）；改绑或停用纯右键即可保留 C4D 原生右键滑动加选。\n4. 多选编辑模式只同步实际修改的行与字段，点击右下角“保存并应用”立即写入磁盘。",
-            "1. Three-Column Live Editor: Shortcut Sets (left), always-visible Live Preview (middle), and Shortcut Editor (right) stay in sync in real time.\n2. Drag & Drop from Command Manager (Shift+F12): Drag any command onto a button/empty slot in the middle preview or any row/bottom area in the right editor to replace or add buttons.\n3. Shortcut Sets (1–16): Switch, toggle ON/OFF, add, or edit triggers (X+RMB, Mouse X1/X2, etc.). Rebind or disable plain RMB to keep native RMB drag-select.\n4. Multi-mode editing syncs only modified fields. Click 'Save & Apply' at bottom-right to persist immediately."));
+        Settings def;
+        Defaults(def);
+        _draft.enabled = def.enabled;
+        _draft.deadZone = def.deadZone;
+        _draft.radius = def.radius;
+        _draft.delay = def.delay;
+        _draft.transparency = def.transparency;
+        _draft.autoCheckUpdate = def.autoCheckUpdate;
+        _draft.style = def.style;
+        FillGeneralNumbers();
+        RefreshChrome();
+        Status(T("常规与外观参数已恢复默认，点击“保存并应用”生效。",
+            "General & appearance parameters reset to defaults. Click Save & Apply to persist."));
+    }
+
+    void OpenProjectUrl()
+    {
+    #if defined(_WIN32)
+        ShellExecuteW(nullptr, L"open", L"https://github.com/CG-Bai/c4d-marking-menu", nullptr, nullptr, SW_SHOWNORMAL);
+    #endif
+        Status(T("已在浏览器中打开项目地址。", "Opened GitHub project page in browser."));
     }
 
     void OpenFunctionPickerForRow(Int32 i)
     {
-        if (i < 0 || i >= RowCount() || !_editing.selected) return;
+        if (!HasActiveSet() || i < 0 || i >= RowCount() || !_editing.selected) return;
         ReadRows();
         FunctionPicker picker; FunctionChoice choice;
         const CapturedMenuTarget<Slot> target(_editing, _profile, _rows[i]);
@@ -890,7 +1144,7 @@ class SettingsDialog : public AsyncDialog
 
     void ApplyDroppedCommandToRow(Int32 rowIndex, const DroppedCommand& dropped)
     {
-        if (!_editing.selected || !dropped.valid() || rowIndex < 0 || rowIndex >= RowCount()) return;
+        if (!HasActiveSet() || !_editing.selected || !dropped.valid() || rowIndex < 0 || rowIndex >= RowCount()) return;
         ReadRows();
         const String title = RowTitle(rowIndex);
         PatchRow(rowIndex, [&](Slot& slot) { ApplyDroppedCommandToSlot(slot, dropped); });
@@ -901,7 +1155,7 @@ class SettingsDialog : public AsyncDialog
 
     void AddDroppedLowerCommand(const DroppedCommand& dropped)
     {
-        if (!_editing.selected || !dropped.valid()) return;
+        if (!HasActiveSet() || !_editing.selected || !dropped.valid()) return;
         ReadRows();
         Slot fresh;
         ApplyDroppedCommandToSlot(fresh, dropped);
@@ -917,6 +1171,7 @@ class SettingsDialog : public AsyncDialog
 
     void HandlePreviewClick(const PreviewTarget& target)
     {
+        if (!HasActiveSet()) return;
         if (target.kind == PreviewTargetKind::Radial || target.kind == PreviewTargetKind::Lower)
         {
             SelectPreviewTarget(target, true);
@@ -967,7 +1222,7 @@ class SettingsDialog : public AsyncDialog
 
     void HandlePreviewRightClick(const PreviewTarget& target)
     {
-        if (!target.valid()) return;
+        if (!HasActiveSet() || !target.valid()) return;
         if (target.kind == PreviewTargetKind::Radial || target.kind == PreviewTargetKind::Lower)
             SelectPreviewTarget(target, true);
 
@@ -1243,7 +1498,7 @@ class SettingsDialog : public AsyncDialog
 
     void HandlePreviewReorderLower(Int32 sourceUid, Int32 targetUid, Bool after)
     {
-        if (!_editing.selected) return;
+        if (!HasActiveSet() || !_editing.selected) return;
         ReadRows();
         if (_editing.ReorderLower(_profile, sourceUid, targetUid, after))
         {
@@ -1257,7 +1512,7 @@ class SettingsDialog : public AsyncDialog
 
     void HandlePreviewReorderRadial(Int32 fromDir, Int32 toDir)
     {
-        if (!_editing.selected) return;
+        if (!HasActiveSet() || !_editing.selected) return;
         ReadRows();
         if (_editing.SwapOrMoveRadial(_profile, fromDir, toDir))
         {
@@ -1271,7 +1526,7 @@ class SettingsDialog : public AsyncDialog
 
     void HandlePreviewDrop(const PreviewTarget& target, const DroppedCommand& dropped)
     {
-        if (!_editing.selected || !dropped.valid()) return;
+        if (!HasActiveSet() || !_editing.selected || !dropped.valid()) return;
         if (target.kind == PreviewTargetKind::Radial)
         {
             ReadRows();
@@ -1313,6 +1568,7 @@ class SettingsDialog : public AsyncDialog
             if (action == ui::PRV_MODE) OpenPreviewModePopup();
             else if (action == ui::PRV_VIEWPORT)
             {
+                if (!HasActiveSet()) return;
                 ReadRows(); Settings preview; _editing.BuildApplied(_draft, preview);
                 ShowPreview(preview, _profile, -1, _previewMode);
                 RefreshChrome();
@@ -1337,10 +1593,52 @@ class SettingsDialog : public AsyncDialog
         {
             if (action == ui::TOP_TAB) SwitchTab(payload);
             else if (action == ui::TOP_TOGGLE_ENABLED) { _draft.enabled = !_draft.enabled; RefreshChrome(); }
-            else if (action == ui::TOP_TOGGLE_KEEP_CLICK) { _draft.keepClick = !_draft.keepClick; RefreshChrome(); }
             else if (action == ui::TOP_LANG) SetLanguage(payload);
-            else if (action == ui::TOP_HELP) OpenHelpDialog();
         });
+
+        _windowSidebar.SetClickHandler([this](Int32 action, Int32 payload)
+        {
+            if (action == ui::WIN_SELECT)
+            {
+                const Int32 nextWin = SingleWindowBit(payload);
+                if (nextWin == _activeWindow) return;
+                ReadRows();
+                _activeWindow = nextWin;
+                _profile = -1;
+                ClampProfile();
+                _selectedPreviewTarget = PreviewTarget{};
+                _previewArea.SetSelectedTarget(_selectedPreviewTarget);
+                _selectedRow = -1;
+                RebuildRows(); EditingStatus();
+            }
+            else if (action == ui::WIN_TOGGLE_ENABLE)
+            {
+                const Int32 bit = SingleWindowBit(payload);
+                if (_draft.addedWindowsMask & bit)
+                {
+                    _draft.windowMask ^= bit;
+                    const Bool on = (_draft.windowMask & bit) != 0;
+                    RefreshChrome();
+                    Status((on ? T("已开启「", "Enabled \"") : T("已关闭「", "Disabled \"")) +
+                        WindowScopeText(bit, _draft.language) +
+                        T("」窗口的快捷菜单，点击“保存并应用”生效。", "\" window. Click Save & Apply to persist."));
+                }
+            }
+            else if (action == ui::WIN_TOGGLE_KEEP_CLICK)
+            {
+                const Int32 bit = SingleWindowBit(payload);
+                _draft.keepClickMask ^= bit;
+                _draft.keepClick = (_draft.keepClickMask & kWinViewport) != 0;
+                const Bool on = (_draft.keepClickMask & bit) != 0;
+                RefreshChrome();
+                Status((on ? T("已开启「", "Enabled native RMB for \"") : T("已关闭「", "Disabled native RMB for \"")) +
+                    WindowScopeText(bit, _draft.language) +
+                    T("」的原生右键菜单，点击“保存并应用”生效。", "\". Click Save & Apply to persist."));
+            }
+            else if (action == ui::WIN_ADD) OpenAddWindowPopup();
+            else if (action == ui::WIN_DELETE) DeleteWindowByBit(payload);
+        });
+        _windowSidebar.SetWheelHandler([this](Int32, Int32, Int32 delta) { _windowSidebar.ScrollBy(delta); });
 
         _sidebar.SetClickHandler([this](Int32 action, Int32 payload)
         {
@@ -1369,7 +1667,7 @@ class SettingsDialog : public AsyncDialog
             }
             else if (action == ui::SB_ADD) OpenAddShortcutDialog();
             else if (action == ui::SB_EDIT_TRIGGER) OpenEditTriggerDialog();
-            else if (action == ui::SB_DELETE) DeleteCurrentShortcutSet();
+            else if (action == ui::SB_DELETE) DeleteShortcutSetByIndex(payload);
         });
         _sidebar.SetWheelHandler([this](Int32, Int32, Int32 delta) { _sidebar.ScrollBy(delta); });
 
@@ -1388,23 +1686,57 @@ class SettingsDialog : public AsyncDialog
             else if (action == ui::TB_PREVIEW_MODE) OpenPreviewModePopup();
             else if (action == ui::TB_PREVIEW)
             {
+                if (!HasActiveSet()) return;
                 ReadRows(); Settings preview; _editing.BuildApplied(_draft, preview);
                 ShowPreview(preview, _profile, -1, _previewMode);
                 RefreshChrome();
             }
             else if (action == ui::TB_CLOSE_PREVIEW) { StopPreview(); RefreshChrome(); }
             else if (action == ui::TB_ADD_RADIAL) OpenAddRadialPopup();
-            else if (action == ui::TB_ADD_BTN) { ReadRows(); _editing.Add(_profile, Slot(), kMaxExtraButtons); RebuildRows(); EditingStatus(); }
+            else if (action == ui::TB_ADD_BTN) { if (!HasActiveSet()) return; ReadRows(); _editing.Add(_profile, Slot(), kMaxExtraButtons); RebuildRows(); EditingStatus(); }
             else if (action == ui::TB_LOAD_PRESET) OpenLoadPrimaryPopup();
             else if (action == ui::TB_SAVE_PRESET) OpenSavePrimaryPresetDialog();
             else if (action == ui::TB_RESET) ResetCurrentMenu();
+            else if (action == ui::TB_LOWER_COLS)
+            {
+                if (!HasActiveSet()) return;
+                ReadRows();
+                if (_editing.SetLowerColumns(_profile, payload))
+                {
+                    RefreshChrome();
+                    Status(T("下方按钮排数已设为 ", "Lower button columns set to ") +
+                        String::IntToString(ClampValue(payload, 1, 4)) +
+                        T(" 排，点击“保存并应用”生效。", ". Click Save & Apply to persist."));
+                }
+            }
         });
 
         _generalTop.SetClickHandler([this](Int32 action, Int32)
         {
             if (action == ui::GEN_LANG) SetLanguage((_draft.language + 1) % 3);
             else if (action == ui::GEN_ENABLED) { _draft.enabled = !_draft.enabled; RefreshChrome(); }
-            else if (action == ui::GEN_KEEP_CLICK) { _draft.keepClick = !_draft.keepClick; RefreshChrome(); }
+            else if (action == ui::GEN_AUTO_UPDATE)
+            {
+                _draft.autoCheckUpdate = !_draft.autoCheckUpdate;
+                RefreshChrome();
+            }
+            else if (action == ui::GEN_CHECK_UPDATE)
+            {
+                if (CurrentUpdateVersionString().IsPopulated())
+                {
+                    OpenUpdateDialogFromAnywhere(true);
+                }
+                else
+                {
+                    TriggerUpdateCheck(true);
+                    RefreshChrome();
+                    Status(T("正在检查 GitHub 最新版本…", "Checking GitHub for the latest release…"));
+                }
+            }
+            else if (action == ui::GEN_RESET_PARAMS)
+            {
+                ResetGeneralParameters();
+            }
         });
         _generalBottom.SetClickHandler([this](Int32 action, Int32)
         {
@@ -1485,6 +1817,18 @@ class SettingsDialog : public AsyncDialog
         _bottomBar.SetClickHandler([this](Int32 action, Int32)
         {
             if (action == ui::BOT_SAVE) CommitDraft();
+            else if (action == ui::BOT_PROJECT_URL) OpenProjectUrl();
+            else if (action == ui::BOT_UPDATE)
+            {
+                if (CurrentUpdateVersionString().IsPopulated())
+                    OpenUpdateDialogFromAnywhere(true);
+                else
+                {
+                    TriggerUpdateCheck(true);
+                    RefreshChrome();
+                    Status(T("正在检查 GitHub 最新版本…", "Checking GitHub for the latest release…"));
+                }
+            }
         });
     }
 
@@ -1501,7 +1845,9 @@ public:
             _editing.Load(_draft);
             _previewMode = DocumentMode(GetActiveDocument());
             _editing.selected = kEveryModeMask;
-            _profile = 0;
+            _activeWindow = kWinViewport;
+            _profile = -1;
+            ClampProfile();
             _activeTab = kTabMenu;
             _snapshot = EditorSnapshot();
         }
@@ -1515,12 +1861,21 @@ public:
         AddUserArea(UI_TOP_BAR, BFH_SCALEFIT | BFV_TOP, 0, SizePix(48));
         AttachUserArea(_topBar, UI_TOP_BAR);
 
-        // Persistent 3-column framed resizable layout shared by all tabs (Menu Editor / Presets / General & Style)
-        GroupBegin(UI_MENU_SPLIT, BFH_SCALEFIT | BFV_SCALEFIT, 3, 1, String(), BFV_GRIDGROUP_ALLOW_WEIGHTS);
+        // Persistent 4-column framed resizable layout shared by all tabs (Windows | Shortcut Sets | Live Preview | Editor/Tab)
+        GroupBegin(UI_MENU_SPLIT, BFH_SCALEFIT | BFV_SCALEFIT, 4, 1, String(), BFV_GRIDGROUP_ALLOW_WEIGHTS);
         GroupBorderSpace(8, 8, 8, 8); GroupSpace(6, 0);
         SetDefaultColor(UI_MENU_SPLIT, COLOR_BG, ui::kCanvas);
 
-        // Column 1: Bordered Shortcut Sets
+        // Column 1: Bordered Cinema 4D Windows Manager
+        GroupBegin(UI_WIN_PANEL, BFH_SCALEFIT | BFV_SCALEFIT, 1, 0, String(), ui::RoundedGroupFlag());
+        GroupBorderNoTitle(BORDER_ROUND);
+        GroupBorderSpace(1, 1, 1, 1); GroupSpace(0, 0);
+        ui::StyleDarkCard(*this, UI_WIN_PANEL, ui::kSurface);
+        AddUserArea(UI_WIN_SIDEBAR, BFH_SCALEFIT | BFV_SCALEFIT);
+        AttachUserArea(_windowSidebar, UI_WIN_SIDEBAR);
+        GroupEnd();
+
+        // Column 2: Bordered Shortcut Sets for Selected Window
         GroupBegin(UI_LEFT_PANEL, BFH_SCALEFIT | BFV_SCALEFIT, 1, 0, String(), ui::RoundedGroupFlag());
         GroupBorderNoTitle(BORDER_ROUND);
         GroupBorderSpace(1, 1, 1, 1); GroupSpace(0, 0);
@@ -1529,7 +1884,7 @@ public:
         AttachUserArea(_sidebar, UI_SIDEBAR);
         GroupEnd();
 
-        // Column 2: Bordered Always-visible Live Preview
+        // Column 3: Bordered Always-visible Live Preview
         GroupBegin(UI_PREVIEW_PANEL, BFH_SCALEFIT | BFV_SCALEFIT, 1, 0, String(), ui::RoundedGroupFlag());
         GroupBorderNoTitle(BORDER_ROUND);
         GroupBorderSpace(1, 1, 1, 1); GroupSpace(0, 0);
@@ -1548,7 +1903,7 @@ public:
         AttachUserArea(_previewTip, UI_PREVIEW_TIP);
         GroupEnd(); // UI_PREVIEW_PANEL
 
-        // Column 3: Bordered Active Tab Content (Menu Editor / Presets / General & Style)
+        // Column 4: Bordered Active Tab Content (Menu Editor / Presets / General & Style)
         GroupBegin(UI_RIGHT_PANEL, BFH_SCALEFIT | BFV_SCALEFIT, 1, 0, String(), ui::RoundedGroupFlag());
         GroupBorderNoTitle(BORDER_ROUND);
         GroupBorderSpace(1, 1, 1, 1); GroupSpace(0, 0);
@@ -1562,7 +1917,7 @@ public:
 
         if (!_splitWeightsInit)
         {
-            _splitWeights = SharedColumns({_draft.splitWeight[0], _draft.splitWeight[1], _draft.splitWeight[2]});
+            _splitWeights = SharedColumns({_draft.splitWeight[0], _draft.splitWeight[1], _draft.splitWeight[2], _draft.splitWeight[3]});
             _splitWeightsInit = true;
         }
         GroupWeightsLoad(UI_MENU_SPLIT, _splitWeights);
@@ -1577,6 +1932,7 @@ public:
 
     Bool InitValues() override
     {
+        TrackOwnWindowHandle();
         if (_activeTab == kTabMenu)
         {
             FillRows();
@@ -1618,6 +1974,7 @@ public:
             UpdateHover();
             _topBar.ClearStaleHover();
             _bottomBar.ClearStaleHover();
+            _windowSidebar.ClearStaleHover();
             _sidebar.ClearStaleHover();
             _previewHeader.ClearStaleHover();
             _previewArea.ClearStaleHover();
@@ -1630,41 +1987,60 @@ public:
             _lastPreviewActive = g_previewActive;
             RefreshChrome();
         }
+        if (g_updateUiRevision != _lastUpdateUiRevision)
+        {
+            _lastUpdateUiRevision = g_updateUiRevision;
+            RefreshChrome();
+            if (g_updateManager)
+            {
+                const UpdateSnapshot snap = g_updateManager->Snapshot();
+                if (snap.manual && snap.state == UpdateState::UpToDate)
+                    Status(T("当前已是最新版本 (v", "Already up to date (v") + String(kPluginVersion) + String(")。"));
+                else if (snap.manual && snap.state == UpdateState::Failed)
+                    Status(T("检查更新失败，请检查网络连接后重试。", "Update check failed. Please check your network connection."));
+                else if (snap.state == UpdateState::UpdateAvailable)
+                    Status(T("发现新版本 v", "New version available: v") + String(snap.release.version.c_str()) + T("，点击右下角可查看下载。", ". Click bottom-right badge to download."));
+            }
+        }
     }
 
     Int32 Message(const BaseContainer& msg, BaseContainer& result) override
     {
+        TrackOwnWindowHandle();
         if (msg.GetId() == BFM_WEIGHTS_CHANGED && msg.GetInt32(BFM_WEIGHTS_CHANGED) == UI_MENU_SPLIT)
         {
             GroupWeightsSave(UI_MENU_SPLIT, _splitWeights);
             _splitWeightsInit = true;
-            const Float w0 = _splitWeights.GetFloat(GROUPWEIGHTS_PERCENT_W_VAL + 0, 16.0);
-            const Float w1 = _splitWeights.GetFloat(GROUPWEIGHTS_PERCENT_W_VAL + 1, 28.0);
-            const Float w2 = _splitWeights.GetFloat(GROUPWEIGHTS_PERCENT_W_VAL + 2, 56.0);
-            const Float sum = w0 + w1 + w2;
-            if (std::isfinite(sum) && sum > 0.0001 && w0 > 0.0 && w1 > 0.0 && w2 > 0.0)
+            const Float w0 = _splitWeights.GetFloat(GROUPWEIGHTS_PERCENT_W_VAL + 0, 13.0);
+            const Float w1 = _splitWeights.GetFloat(GROUPWEIGHTS_PERCENT_W_VAL + 1, 15.0);
+            const Float w2 = _splitWeights.GetFloat(GROUPWEIGHTS_PERCENT_W_VAL + 2, 24.0);
+            const Float w3 = _splitWeights.GetFloat(GROUPWEIGHTS_PERCENT_W_VAL + 3, 48.0);
+            const Float sum = w0 + w1 + w2 + w3;
+            if (std::isfinite(sum) && sum > 0.0001 && w0 > 0.0 && w1 > 0.0 && w2 > 0.0 && w3 > 0.0)
             {
-                _draft.splitWeight[0] = ClampValue(w0 * 100.0 / sum, 5.0, 85.0);
-                _draft.splitWeight[1] = ClampValue(w1 * 100.0 / sum, 5.0, 85.0);
-                _draft.splitWeight[2] = ClampValue(w2 * 100.0 / sum, 5.0, 85.0);
+                _draft.splitWeight[0] = ClampValue(w0 * 100.0 / sum, 5.0, 80.0);
+                _draft.splitWeight[1] = ClampValue(w1 * 100.0 / sum, 5.0, 80.0);
+                _draft.splitWeight[2] = ClampValue(w2 * 100.0 / sum, 5.0, 80.0);
+                _draft.splitWeight[3] = ClampValue(w3 * 100.0 / sum, 5.0, 80.0);
                 if (g_settings)
                 {
-                    for (Int32 k = 0; k < 3; ++k) g_settings->splitWeight[k] = _draft.splitWeight[k];
+                    for (Int32 k = 0; k < 4; ++k) g_settings->splitWeight[k] = _draft.splitWeight[k];
                     BaseContainer persisted;
                     Encode(*g_settings, persisted);
                     if (SetWorldPluginData(kSettingsId, persisted, false)) SaveWorldPreferences();
                 }
                 if (_snapshot.initialized)
                 {
-                    _snapshot.settings.SetFloat(23, _draft.splitWeight[0]);
-                    _snapshot.settings.SetFloat(24, _draft.splitWeight[1]);
-                    _snapshot.settings.SetFloat(25, _draft.splitWeight[2]);
+                    _snapshot.settings.SetFloat(30, _draft.splitWeight[0]);
+                    _snapshot.settings.SetFloat(31, _draft.splitWeight[1]);
+                    _snapshot.settings.SetFloat(32, _draft.splitWeight[2]);
+                    _snapshot.settings.SetFloat(33, _draft.splitWeight[3]);
                 }
             }
             RefreshPreview();
             return AsyncDialog::Message(msg, result);
         }
-        if (msg.GetId() == BFM_DRAGRECEIVE && _ready && _activeTab == kTabMenu)
+        if (msg.GetId() == BFM_DRAGRECEIVE && _ready && _activeTab == kTabMenu && HasActiveSet())
         {
             if (msg.GetInt32(BFM_DRAG_ESC) || msg.GetInt32(BFM_DRAG_LOST))
             {
@@ -1740,7 +2116,7 @@ public:
             if (id >= UI_DEADZONE && id <= UI_TRANSPARENCY) { ReadGeneralNumbers(); RefreshPreview(); RefreshBottomBar(); }
             return true;
         }
-        if (_activeTab != kTabMenu) return true;
+        if (_activeTab != kTabMenu || !HasActiveSet()) return true;
         if (id >= UI_REMOVE && id < UI_REMOVE + RowCount())
         {
             ReadRows(); _editing.Remove(_profile, _rows[id - UI_REMOVE]); RebuildRows();
@@ -1818,7 +2194,7 @@ class SettingsCommand : public CommandData
 {
     SettingsDialog _dialog;
 public:
-    Bool Execute(BaseDocument*, GeDialog*) override { return _dialog.Open(DLG_TYPE::ASYNC, kSettingsId, -1, -1, 1540, 840); }
+    Bool Execute(BaseDocument*, GeDialog*) override { return _dialog.Open(DLG_TYPE::ASYNC, kSettingsId, -1, -1, 1640, 840); }
     Bool RestoreLayout(void* secret) override { return _dialog.RestoreLayout(kSettingsId, 0, secret); }
 };
 }

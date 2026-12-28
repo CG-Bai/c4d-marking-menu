@@ -4,6 +4,7 @@
 #include "sdk_compat.h"
 #include "plugin_ids.h"
 #include "trigger_binding.h"
+#include "window_context.h"
 #include "modelingids.h"
 #include "c4d_fielddata.h"
 #include "command_names_generated.h"
@@ -25,7 +26,7 @@ using namespace cinema;
 constexpr Int32 kPoints = -1, kEdges = -2, kPolygons = -3, kModel = -4, kObject = -5;
 constexpr Int32 kCustom = 1, kMaxExtraButtons = 32;
 constexpr Int32 kSubmenu = -6, kFields = -7, kMaxSubmenuButtons = 128;
-constexpr Int32 kMaxLibraryMenus = 64, kMaxPrimaryPresets = 64, kMaxShortcutSets = 16;
+constexpr Int32 kMaxLibraryMenus = 64, kMaxPrimaryPresets = 64, kMaxShortcutSets = 64;
 constexpr Int32 kLibraryChoice = 2000000000;
 inline Bool IsSubmenu(Int32 action) { return action == kSubmenu || NativePreset(action) != nullptr; }
 constexpr Int32 growSelectionCommand = 12558, shrinkSelectionCommand = 12559;
@@ -79,6 +80,7 @@ struct Profile
 {
     Bool enabled = true;
     Int32 radialMask = 0xFF; // Bit r (0..7) = whether compass direction r is present.
+    Int32 lowerColumns = 1;  // 1..4 columns for lower button stack.
     Slot slots[8];
     std::vector<Slot> extras;
 };
@@ -88,12 +90,14 @@ struct ShortcutSet
     String nameZh, nameEn;
     TriggerBinding trigger;
     Vector accent = Vector(0.20, 0.55, 0.85);
+    Int32 windowMask = kWinViewport; // Single TriggerWindowBit this shortcut set belongs to.
     Profile modes[kModeCount];
 };
 struct PrimaryPreset
 {
     String label, labelEn;
     Int32 radialMask = 0xFF;
+    Int32 lowerColumns = 1;
     Slot slots[8];
     std::vector<Slot> extras;
 };
@@ -103,7 +107,13 @@ struct Settings
     Int32 deadZone = 24, radius = 100, delay = 140;
     Int32 language = 0; // 0 follows C4D, 1 Chinese, 2 English.
     Int32 transparency = 20;
-    Float splitWeight[3] = {16.0, 28.0, 56.0};
+    Int32 addedWindowsMask = kWinViewport; // C4D windows added in Column 1 (bitmask of TriggerWindowBit).
+    Int32 windowMask = kWinViewport;       // Enabled subset of addedWindowsMask (ON/OFF switch in Column 1).
+    Int32 keepClickMask = kWinAll;         // Per-window native RMB context menu switch (bitmask of TriggerWindowBit).
+    Bool autoCheckUpdate = true;
+    Int64 lastUpdateCheckEpoch = 0;
+    String skippedUpdateVersion;
+    Float splitWeight[4] = {13.0, 15.0, 24.0, 48.0};
     ButtonStyle style;
     std::vector<ShortcutSet> shortcutSets;
     std::vector<Slot> submenuLibrary;
@@ -117,6 +127,7 @@ struct Settings
             shortcutSets[i].uid = i + 1;
             shortcutSets[i].trigger = DefaultTriggerForIndex(i);
             shortcutSets[i].accent = DefaultSetAccent(i);
+            shortcutSets[i].windowMask = kWinViewport;
         }
     }
 };
@@ -129,18 +140,46 @@ inline void EnsureShortcutSets(Settings& settings)
         fallback.uid = 1;
         fallback.trigger = DefaultTriggerForIndex(0);
         fallback.accent = DefaultSetAccent(0);
+        fallback.windowMask = kWinViewport;
         settings.shortcutSets.push_back(std::move(fallback));
     }
     Int32 maxUid = 0;
     for (const auto& set : settings.shortcutSets) maxUid = Max(maxUid, set.uid);
     std::vector<Int32> seen;
+    settings.addedWindowsMask &= kWinAll;
     for (Int32 i = 0; i < static_cast<Int32>(settings.shortcutSets.size()); ++i)
     {
         auto& set = settings.shortcutSets[i];
         set.trigger = NormalizeTrigger(set.trigger);
+        set.windowMask = SingleWindowBit(set.windowMask);
+        settings.addedWindowsMask |= set.windowMask;
         if (set.uid <= 0 || std::find(seen.begin(), seen.end(), set.uid) != seen.end()) set.uid = ++maxUid;
         seen.push_back(set.uid);
     }
+    if (settings.addedWindowsMask == 0) settings.addedWindowsMask = kWinViewport;
+    settings.windowMask &= settings.addedWindowsMask;
+}
+
+inline Bool KeepClickForWindow(const Settings& settings, Int32 windowBit)
+{
+    return (settings.keepClickMask & SingleWindowBit(windowBit)) != 0;
+}
+
+inline ShortcutSet MakeBlankWindowShortcutSet(Int32 windowBit, Int32 uid, Int32 colorSeed, const TriggerBinding& trigger = DefaultTriggerForIndex(0))
+{
+    ShortcutSet set;
+    set.uid = uid;
+    set.windowMask = SingleWindowBit(windowBit);
+    set.trigger = NormalizeTrigger(trigger);
+    set.accent = DefaultSetAccent(colorSeed);
+    for (Int32 m = 0; m < kModeCount; ++m)
+    {
+        set.modes[m].enabled = true;
+        set.modes[m].radialMask = 0;
+        set.modes[m].lowerColumns = 1;
+        set.modes[m].extras.clear();
+    }
+    return set;
 }
 
 inline Profile& ModeMenu(Settings& settings, Int32 mode, Int32 profile)
@@ -185,6 +224,11 @@ inline String PluginVersionTitle(Int32 language)
 inline String TriggerText(const TriggerBinding& trigger, Int32 language)
 {
     const std::string formatted = FormatTriggerBinding(trigger, Chinese(language));
+    return String(formatted.c_str());
+}
+inline String WindowScopeText(Int32 windowMask, Int32 language)
+{
+    const std::string formatted = FormatWindowScopeShort(windowMask, Chinese(language));
     return String(formatted.c_str());
 }
 inline String ShortcutSetName(const ShortcutSet& set, Int32 language, Int32 index = -1)
@@ -438,6 +482,7 @@ inline Bool StorePrimaryPreset(std::vector<PrimaryPreset>& library, const Profil
     if (!ValidProfileSlots(source) || zh.GetLength() > 512 || en.GetLength() > 512) return false;
     PrimaryPreset preset;
     preset.radialMask = source.radialMask & 0xFF;
+    preset.lowerColumns = ClampValue(source.lowerColumns, 1, 4);
     for (Int32 i = 0; i < 8; ++i) preset.slots[i] = source.slots[i];
     preset.extras = source.extras;
     for (auto& extra : preset.extras) extra.uid = 0;
@@ -534,6 +579,7 @@ inline BaseContainer EncodeProfile(const Profile& menu)
     BaseContainer profile;
     profile.SetBool(1, menu.enabled);
     profile.SetInt32(3, menu.radialMask & 0xFF);
+    profile.SetInt32(4, ClampValue(menu.lowerColumns, 1, 4));
     for (Int32 i = 0; i < 8; ++i) profile.SetContainer(100 + i, EncodeSlot(menu.slots[i]));
     profile.SetInt32(2, static_cast<Int32>(menu.extras.size()));
     for (Int32 i = 0; i < static_cast<Int32>(menu.extras.size()); ++i) profile.SetContainer(200 + i, EncodeSlot(menu.extras[i]));
@@ -543,6 +589,7 @@ inline void DecodeProfile(const BaseContainer& profile, Int32 schema, Profile& m
 {
     menu.enabled = profile.GetBool(1, true);
     menu.radialMask = profile.GetInt32(3, 0xFF) & 0xFF;
+    menu.lowerColumns = ClampValue(profile.GetInt32(4, 1), 1, 4);
     menu.extras.clear();
     for (Int32 i = 0; i < 8; ++i)
         if (const BaseContainer* slot = profile.GetContainerInstance(100 + i)) menu.slots[i] = DecodeSlot(*slot, schema);
@@ -561,6 +608,7 @@ inline BaseContainer EncodeShortcutSet(const ShortcutSet& set)
     bc.SetInt32(5, trig.modifiers);
     bc.SetInt32(6, trig.holdKeyVk);
     bc.SetVector(7, UiColor(set.accent));
+    bc.SetInt32(8, SingleWindowBit(set.windowMask));
     for (Int32 m = 0; m < kModeCount; ++m) bc.SetContainer(100 + m, EncodeProfile(set.modes[m]));
     return bc;
 }
@@ -576,6 +624,8 @@ inline ShortcutSet DecodeShortcutSet(const BaseContainer& bc, Int32 schema, Int3
     trig.holdKeyVk = bc.GetInt32(6, DefaultTriggerForIndex(index).holdKeyVk);
     set.trigger = NormalizeTrigger(trig);
     set.accent = UiColor(bc.GetVector(7, DefaultSetAccent(index)));
+    const Int32 rawMask = bc.GetDataPointer(8) ? bc.GetInt32(8, kWinViewport) : kWinViewport;
+    set.windowMask = SingleWindowBit(rawMask);
     for (Int32 m = 0; m < kModeCount; ++m)
         if (const BaseContainer* profile = bc.GetContainerInstance(100 + m)) DecodeProfile(*profile, schema, set.modes[m]);
     return set;
@@ -588,6 +638,7 @@ inline BaseContainer EncodePrimaryPreset(const PrimaryPreset& preset)
     Profile profile;
     profile.enabled = true;
     profile.radialMask = preset.radialMask & 0xFF;
+    profile.lowerColumns = ClampValue(preset.lowerColumns, 1, 4);
     for (Int32 i = 0; i < 8; ++i) profile.slots[i] = preset.slots[i];
     profile.extras = preset.extras;
     for (auto& extra : profile.extras) extra.uid = 0;
@@ -604,6 +655,7 @@ inline PrimaryPreset DecodePrimaryPreset(const BaseContainer& bc, Int32 schema)
         Profile decoded;
         DecodeProfile(*p, schema, decoded);
         preset.radialMask = decoded.radialMask & 0xFF;
+        preset.lowerColumns = ClampValue(decoded.lowerColumns, 1, 4);
         for (Int32 i = 0; i < 8; ++i) preset.slots[i] = decoded.slots[i];
         preset.extras = std::move(decoded.extras);
         for (auto& extra : preset.extras) extra.uid = 0;
@@ -702,16 +754,41 @@ inline void ReadConfiguration(const BaseContainer& bc, Settings& s)
         if (const BaseContainer* saved = bc.GetContainerInstance(2000 + i))
             s.primaryLibrary.push_back(DecodePrimaryPreset(*saved, schema));
 
-    if (bc.GetDataPointer(23) && bc.GetDataPointer(24) && bc.GetDataPointer(25))
+    if (bc.GetDataPointer(30) && bc.GetDataPointer(31) && bc.GetDataPointer(32) && bc.GetDataPointer(33))
     {
-        const Float w0 = bc.GetFloat(23, 16.0), w1 = bc.GetFloat(24, 28.0), w2 = bc.GetFloat(25, 56.0);
-        if (std::isfinite(w0) && std::isfinite(w1) && std::isfinite(w2) && w0 > 0.0 && w1 > 0.0 && w2 > 0.0)
+        const Float w0 = bc.GetFloat(30, 13.0), w1 = bc.GetFloat(31, 15.0), w2 = bc.GetFloat(32, 24.0), w3 = bc.GetFloat(33, 48.0);
+        if (std::isfinite(w0) && std::isfinite(w1) && std::isfinite(w2) && std::isfinite(w3) &&
+            w0 > 0.0 && w1 > 0.0 && w2 > 0.0 && w3 > 0.0)
         {
-            s.splitWeight[0] = ClampValue(w0, 5.0, 85.0);
-            s.splitWeight[1] = ClampValue(w1, 5.0, 85.0);
-            s.splitWeight[2] = ClampValue(w2, 5.0, 85.0);
+            s.splitWeight[0] = ClampValue(w0, 5.0, 80.0);
+            s.splitWeight[1] = ClampValue(w1, 5.0, 80.0);
+            s.splitWeight[2] = ClampValue(w2, 5.0, 80.0);
+            s.splitWeight[3] = ClampValue(w3, 5.0, 80.0);
         }
     }
+    s.autoCheckUpdate = bc.GetBool(26, true);
+    s.lastUpdateCheckEpoch = bc.GetInt64(27, 0);
+    s.skippedUpdateVersion = bc.GetString(28);
+    if (bc.GetDataPointer(34))
+        s.addedWindowsMask = bc.GetInt32(34, kWinViewport) & kWinAll;
+    else
+        s.addedWindowsMask = 0;
+    EnsureShortcutSets(s);
+    if (bc.GetDataPointer(29))
+    {
+        const Int32 savedMask = bc.GetInt32(29, kWinAll);
+        const Int32 upgraded = (savedMask == 0xFF) ? kWinAll : (savedMask & kWinAll);
+        s.windowMask = upgraded & s.addedWindowsMask;
+    }
+    else
+    {
+        s.windowMask = s.addedWindowsMask;
+    }
+    if (bc.GetDataPointer(35))
+        s.keepClickMask = bc.GetInt32(35, s.keepClick ? kWinAll : 0) & kWinAll;
+    else
+        s.keepClickMask = s.keepClick ? kWinAll : 0;
+    s.keepClick = (s.keepClickMask & kWinViewport) != 0;
 }
 inline void Defaults(Settings& s)
 {
@@ -723,7 +800,7 @@ inline void Encode(const Settings& raw, BaseContainer& bc)
     bc.FlushAll();
     Settings s = raw;
     EnsureShortcutSets(s);
-    bc.SetInt32(1, kSchema); bc.SetBool(2, s.enabled); bc.SetBool(3, s.keepClick);
+    bc.SetInt32(1, kSchema); bc.SetBool(2, s.enabled); bc.SetBool(3, (s.keepClickMask & kWinViewport) != 0);
     bc.SetInt32(4, s.deadZone); bc.SetInt32(5, s.radius); bc.SetInt32(6, s.delay);
     bc.SetInt32(7, s.language); bc.SetInt32(8, s.transparency);
     bc.SetContainer(9, EncodeStyle(s.style));
@@ -740,9 +817,16 @@ inline void Encode(const Settings& raw, BaseContainer& bc)
     bc.SetInt32(22, priCount);
     for (Int32 i = 0; i < priCount; ++i) bc.SetContainer(2000 + i, EncodePrimaryPreset(s.primaryLibrary[i]));
 
-    bc.SetFloat(23, ClampValue(std::isfinite(s.splitWeight[0]) ? s.splitWeight[0] : 16.0, 5.0, 85.0));
-    bc.SetFloat(24, ClampValue(std::isfinite(s.splitWeight[1]) ? s.splitWeight[1] : 28.0, 5.0, 85.0));
-    bc.SetFloat(25, ClampValue(std::isfinite(s.splitWeight[2]) ? s.splitWeight[2] : 56.0, 5.0, 85.0));
+    bc.SetFloat(30, ClampValue(std::isfinite(s.splitWeight[0]) ? s.splitWeight[0] : 13.0, 5.0, 80.0));
+    bc.SetFloat(31, ClampValue(std::isfinite(s.splitWeight[1]) ? s.splitWeight[1] : 15.0, 5.0, 80.0));
+    bc.SetFloat(32, ClampValue(std::isfinite(s.splitWeight[2]) ? s.splitWeight[2] : 24.0, 5.0, 80.0));
+    bc.SetFloat(33, ClampValue(std::isfinite(s.splitWeight[3]) ? s.splitWeight[3] : 48.0, 5.0, 80.0));
+    bc.SetBool(26, s.autoCheckUpdate);
+    bc.SetInt64(27, s.lastUpdateCheckEpoch);
+    bc.SetString(28, s.skippedUpdateVersion);
+    bc.SetInt32(29, s.windowMask & s.addedWindowsMask);
+    bc.SetInt32(34, s.addedWindowsMask & kWinAll);
+    bc.SetInt32(35, s.keepClickMask & kWinAll);
 }
 inline void Decode(const BaseContainer& bc, Settings& s)
 {
